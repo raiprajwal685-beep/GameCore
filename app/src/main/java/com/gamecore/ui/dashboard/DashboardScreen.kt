@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
 import com.gamecore.data.models.DetectedApp
@@ -65,8 +64,10 @@ fun DashboardScreen() {
 
     LaunchedEffect(Unit) { scanApps() }
 
-    val gameCount = apps.count { it.category == AppCategory.GAME }
-    val visibleApps = apps.filter { selectedFilter.category == null || it.category == selectedFilter.category }
+    val gameCount = remember(apps) { apps.count { it.category == AppCategory.GAME } }
+    val visibleApps = remember(apps, selectedFilter) {
+        apps.filter { selectedFilter.category == null || it.category == selectedFilter.category }
+    }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -206,7 +207,7 @@ private fun AppRow(
     onReset: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val bitmap = remember(app.packageName) { app.icon.toBitmap(96, 96).asImageBitmap() }
+    val bitmap = remember(app.packageName) { app.icon.asImageBitmap() }
     Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
