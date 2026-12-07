@@ -1,6 +1,7 @@
 package com.gamecore.data.models
 
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 
 enum class AppCategory(val title: String) {
     GAME("Games"),
@@ -8,10 +9,11 @@ enum class AppCategory(val title: String) {
     UNRECOGNIZED("Unrecognized")
 }
 
+@Immutable
 data class DetectedApp(
     val packageName: String,
     val label: String,
     val category: AppCategory,
     val isManuallyClassified: Boolean,
-    val icon: Drawable
+    val icon: Bitmap
 )
