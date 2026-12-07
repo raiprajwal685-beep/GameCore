@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.graphics.drawable.toBitmap
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.DetectedApp
 
@@ -33,12 +34,14 @@ class InstalledAppScanner(private val context: Context) {
                 runCatching {
                     val label = packageManager.getApplicationLabel(info).toString()
                     val override = manual[info.packageName]
+                    val drawable = packageManager.getApplicationIcon(info)
                     DetectedApp(
                         packageName = info.packageName,
                         label = label,
                         category = override ?: classifier.classify(info),
                         isManuallyClassified = override != null,
-                        icon = packageManager.getApplicationIcon(info)
+                        // Rasterize once on the IO scan dispatcher, not during list composition.
+                        icon = drawable.toBitmap(width = 96, height = 96)
                     )
                 }.getOrNull()
             }
