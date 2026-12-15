@@ -23,7 +23,7 @@ class AppClassifier {
         if (info.category == ApplicationInfo.CATEGORY_GAME) return AppCategory.GAME
 
         val identity = "${packageName.lowercase(Locale.ROOT)} ${label.lowercase(Locale.ROOT)}"
-        if (gameHints.any(identity::contains)) return AppCategory.GAME
+        if (gameHints.any { hint -> identity.contains(hint) }) return AppCategory.GAME
 
         return if (info.category == ApplicationInfo.CATEGORY_UNDEFINED) {
             AppCategory.UNRECOGNIZED
