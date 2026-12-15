@@ -226,6 +226,12 @@ fun DashboardScreen() {
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("App information") }
+                Text(
+                    "SIGNING KEY UPDATE • GAMECORE 1.0.3",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 Text("Installed launcher apps", style = MaterialTheme.typography.titleLarge)
                 Text(
