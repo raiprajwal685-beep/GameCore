@@ -17,7 +17,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,14 +39,14 @@ private const val SHIZUKU_REQUEST_CODE = 4101
 private const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
 
 private enum class AccessState {
-    NOT_INSTALLED, NOT_RUNNING, PERMISSION_REQUIRED, READY, UNSUPPORTED
+    NOT_INSTALLED, SERVICE_UNREACHABLE, PERMISSION_REQUIRED, READY, UNSUPPORTED
 }
 
 @Composable
 fun ShizukuAccessScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf(AccessState.NOT_RUNNING) }
+    var state by remember { mutableStateOf(AccessState.SERVICE_UNREACHABLE) }
     var checking by remember { mutableStateOf(false) }
     var permissionRequestAttempted by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Checking Shizuku availability…") }
@@ -65,34 +64,35 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
                     false
                 }
             }
+
+            // pingBinder() is the service reachability check. Do it BEFORE
+            // querying the server version: a missing binder must not be
+            // mistaken for an old server version.
             val next = try {
                 when {
+                    !Shizuku.pingBinder() ->
+                        if (managerInstalled) AccessState.SERVICE_UNREACHABLE else AccessState.NOT_INSTALLED
                     Shizuku.isPreV11() -> AccessState.UNSUPPORTED
-                    !Shizuku.pingBinder() -> if (managerInstalled) AccessState.NOT_RUNNING else AccessState.NOT_INSTALLED
                     Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> AccessState.READY
                     else -> AccessState.PERMISSION_REQUIRED
                 }
             } catch (_: Throwable) {
-                if (managerInstalled) AccessState.NOT_RUNNING else AccessState.NOT_INSTALLED
+                if (managerInstalled) AccessState.SERVICE_UNREACHABLE else AccessState.NOT_INSTALLED
             }
             state = next
             message = when (next) {
-                AccessState.NOT_INSTALLED -> "Shizuku manager was not found. Install and start Shizuku before connecting."
-                AccessState.NOT_RUNNING -> "Shizuku is installed, but its service is not running. Start the service in Shizuku, then refresh."
-                AccessState.PERMISSION_REQUIRED -> "The Shizuku service is running. GameCore still needs your explicit permission."
-                AccessState.READY -> "Shizuku is connected and GameCore permission is granted."
+                AccessState.NOT_INSTALLED -> "Shizuku manager was not found. Install Shizuku before connecting."
+                AccessState.SERVICE_UNREACHABLE -> "GameCore cannot reach the Shizuku service binder. The manager can be installed while its service is stopped, starting, or unavailable. Restart the Shizuku service, return here, and refresh."
+                AccessState.PERMISSION_REQUIRED -> "Shizuku service is reachable. GameCore still needs your explicit permission; the authorization popup should appear."
+                AccessState.READY -> "Shizuku service is reachable and GameCore permission is granted."
                 AccessState.UNSUPPORTED -> "This Shizuku server version is too old. Update Shizuku and try again."
             }
             checking = false
         }
     }
 
-    val binderReceived = remember {
-        Shizuku.OnBinderReceivedListener { refresh() }
-    }
-    val binderDead = remember {
-        Shizuku.OnBinderDeadListener { refresh() }
-    }
+    val binderReceived = remember { Shizuku.OnBinderReceivedListener { refresh() } }
+    val binderDead = remember { Shizuku.OnBinderDeadListener { refresh() } }
     val permissionResult = remember {
         Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
             if (requestCode == SHIZUKU_REQUEST_CODE) refresh()
@@ -112,23 +112,20 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { refresh() }
 
-    // Shizuku permissions must be requested by the client app, not granted
-    // manually from the Shizuku manager. Show its authorization dialog as
-    // soon as the service is ready and GameCore does not yet have permission.
     LaunchedEffect(state) {
         if (state == AccessState.PERMISSION_REQUIRED && !permissionRequestAttempted) {
             permissionRequestAttempted = true
             try {
                 Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
             } catch (_: Throwable) {
-                message = "Could not open the Shizuku permission prompt. Confirm the Shizuku service is running, then tap Request permission."
+                message = "Could not open the Shizuku authorization popup. Check the service, then tap Request permission again."
             }
         }
     }
 
     val title = when (state) {
         AccessState.NOT_INSTALLED -> "SHIZUKU NOT INSTALLED"
-        AccessState.NOT_RUNNING -> "SHIZUKU NOT RUNNING"
+        AccessState.SERVICE_UNREACHABLE -> "SHIZUKU SERVICE NOT REACHABLE"
         AccessState.PERMISSION_REQUIRED -> "PERMISSION REQUIRED"
         AccessState.READY -> "SHIZUKU CONNECTED"
         AccessState.UNSUPPORTED -> "UPDATE SHIZUKU"
@@ -160,7 +157,7 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
                                 refresh()
                             }
                         } catch (_: Throwable) {
-                            message = "Could not contact Shizuku. Check that its service is running, then refresh."
+                            message = "Could not contact Shizuku. Restart its service, then refresh."
                             refresh()
                         }
                     },
@@ -189,7 +186,7 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
         Card(shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ACCESS MODEL", style = MaterialTheme.typography.titleMedium)
-                Text("Root shell and Shizuku are checked independently. This screen only detects the Shizuku service and requests its permission; it does not execute privileged commands or change device settings.", style = MaterialTheme.typography.bodyMedium)
+                Text("Root shell and Shizuku are checked independently. This screen detects the Shizuku service and requests its permission; it does not execute privileged commands or change device settings.", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "A connected status confirms permission only. Each future operation must still check whether the Android API is supported and handle failure safely.",
