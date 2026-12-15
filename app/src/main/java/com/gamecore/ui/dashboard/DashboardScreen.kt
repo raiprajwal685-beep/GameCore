@@ -158,7 +158,7 @@ private fun BlueprintDashboardScreen(gameName: String?, usageAccess: Boolean, on
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().height(42.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (usageAccess) "ROOT STATUS • CHECK IN ROOT SHELL" else "GAMECORE • ROOT STATUS UNKNOWN", color = crimson, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Text("ROOT ACCESS • CHECK REQUIRED", color = crimson, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         Text("GAMECORE CONTROL CENTER", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
