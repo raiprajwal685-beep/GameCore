@@ -20,12 +20,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
 import com.gamecore.data.models.DetectedApp
 import com.gamecore.domain.models.PerformanceMode
+import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.recognition.InstalledAppScanner
+import com.gamecore.ui.settings.RootShellScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,34 +45,90 @@ private enum class LibraryFilter(val title: String, val category: AppCategory?) 
 @Composable
 fun DashboardScreen() {
     val context = LocalContext.current
+    val lifecycleOwner = context as? LifecycleOwner
     val scope = rememberCoroutineScope()
     val store = remember { ManualClassificationStore(context) }
+    val scanner = remember { InstalledAppScanner(context) }
+    val foregroundTracker = remember { ForegroundAppTracker(context) }
+
     var apps by remember { mutableStateOf<List<DetectedApp>>(emptyList()) }
     var selectedFilter by remember { mutableStateOf(LibraryFilter.ALL) }
     var libraryOpen by remember { mutableStateOf(false) }
+    var rootShellOpen by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("Scan your launcher apps to build your library.") }
+    var usageAccess by remember { mutableStateOf(false) }
+    var foregroundPackage by remember { mutableStateOf<String?>(null) }
+    var resumed by remember {
+        mutableStateOf(lifecycleOwner?.lifecycle?.currentState == Lifecycle.State.RESUMED)
+    }
 
     fun scanApps() {
         scope.launch {
             scanning = true
             scanMessage = "Scanning installed launcher apps…"
-            val result = withContext(Dispatchers.IO) { InstalledAppScanner(context).scan() }
-            apps = result
-            scanning = false
-            scanMessage = if (result.isEmpty()) {
-                "No launcher apps were visible. Android may be filtering this device's app list."
-            } else {
-                "Found ${result.size} launchable apps. Automatic game labels may need correction."
+            try {
+                val result = withContext(Dispatchers.IO) { scanner.scan() }
+                apps = result
+                scanMessage = if (result.isEmpty()) {
+                    "No launcher apps were visible. Android may be filtering this device's app list."
+                } else {
+                    "Found ${result.size} launchable apps. Review any uncertain game labels in Library."
+                }
+            } catch (error: Exception) {
+                scanMessage = "App scan failed: ${error.javaClass.simpleName}"
+            } finally {
+                scanning = false
             }
         }
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) { scanApps() }
+
+    LaunchedEffect(resumed) {
+        if (resumed) {
+            usageAccess = withContext(Dispatchers.IO) { foregroundTracker.hasUsageAccess() }
+        }
+    }
+
+    LaunchedEffect(resumed, usageAccess, apps) {
+        if (resumed && usageAccess) {
+            while (true) {
+                foregroundPackage = withContext(Dispatchers.IO) {
+                    foregroundTracker.currentForegroundPackage()
+                }
+                delay(1_250L)
+            }
+        } else {
+            foregroundPackage = null
+        }
+    }
 
     val gameCount = remember(apps) { apps.count { it.category == AppCategory.GAME } }
     val visibleApps = remember(apps, selectedFilter) {
         apps.filter { selectedFilter.category == null || it.category == selectedFilter.category }
+    }
+    val activeGame = remember(apps, foregroundPackage) {
+        apps.firstOrNull {
+            it.packageName == foregroundPackage && it.category == AppCategory.GAME
+        }
+    }
+
+    if (rootShellOpen) {
+        RootShellScreen(onBack = { rootShellOpen = false })
+        return
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -87,12 +149,39 @@ fun DashboardScreen() {
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                TextButton(onClick = { libraryOpen = !libraryOpen }) {
-                    Text(if (libraryOpen) "Dashboard" else "Library")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { rootShellOpen = true }) { Text("Root shell") }
+                    TextButton(onClick = { libraryOpen = !libraryOpen }) {
+                        Text(if (libraryOpen) "Dashboard" else "Library")
+                    }
                 }
             }
 
             if (!libraryOpen) {
+                Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("LIVE GAME RECOGNITION", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        if (activeGame != null) {
+                            Text(activeGame.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text(activeGame.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Foreground game detected", color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Text("No game detected", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (!usageAccess) "Enable Usage Access so GameCore can identify the app currently on screen."
+                                else "Open a game classified in your library to see it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!usageAccess) {
+                            OutlinedButton(
+                                onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Grant Usage Access") }
+                        }
+                    }
+                }
                 Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("YOUR LIBRARY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -116,7 +205,7 @@ fun DashboardScreen() {
                             Text("• ${it.label}", style = MaterialTheme.typography.bodyMedium)
                         }
                         Text(
-                            "Profiles are design placeholders. No CPU/GPU settings are changed.",
+                            "Profiles are still placeholders. No CPU/GPU settings are changed by this build.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -133,7 +222,7 @@ fun DashboardScreen() {
             } else {
                 Text("Installed launcher apps", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Tap an app to launch it. Use Change to assign a category; manual choices override Android's category.",
+                    "Tap an app to launch it. Use Change to assign a category; manual choices override automatic detection.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -207,7 +296,7 @@ private fun AppRow(
     onReset: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val bitmap = remember(app.packageName) { app.icon.asImageBitmap() }
+    val bitmap = remember(app.packageName, app.icon) { app.icon.asImageBitmap() }
     Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),

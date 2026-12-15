@@ -38,9 +38,8 @@ class InstalledAppScanner(private val context: Context) {
                     DetectedApp(
                         packageName = info.packageName,
                         label = label,
-                        category = override ?: classifier.classify(info),
+                        category = override ?: classifier.classify(info, info.packageName, label),
                         isManuallyClassified = override != null,
-                        // Rasterize once on the IO scan dispatcher, not during list composition.
                         icon = drawable.toBitmap(width = 96, height = 96)
                     )
                 }.getOrNull()

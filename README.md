@@ -3,7 +3,10 @@
 Native Android gaming companion built with Kotlin and Jetpack Compose.
 
 ## Current status
-Game Library v1 scans launchable installed apps, groups them into Games, Normal apps, and Unrecognized, and stores manual classification overrides locally. Automatic game detection uses Android category metadata and may need manual correction.
+- Game Library scans launchable installed apps and classifies games using Android category metadata plus conservative package/label hints.
+- Manual game classification overrides automatic classification and is stored locally.
+- Live foreground game recognition uses Android Usage Access. The user must explicitly enable it in system settings.
+- Root Shell performs a read-only `su -c id` check and reports whether root shell access is granted. It does not execute arbitrary commands or modify device settings.
 
 Performance modes, system tuning, live FPS measurement, and overlays remain scaffolding; they do not currently change device settings.
 
