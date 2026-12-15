@@ -49,6 +49,7 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf(AccessState.NOT_RUNNING) }
     var checking by remember { mutableStateOf(false) }
+    var permissionRequestAttempted by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Checking Shizuku availability…") }
 
     fun refresh() {
@@ -111,6 +112,20 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { refresh() }
 
+    // Shizuku permissions must be requested by the client app, not granted
+    // manually from the Shizuku manager. Show its authorization dialog as
+    // soon as the service is ready and GameCore does not yet have permission.
+    LaunchedEffect(state) {
+        if (state == AccessState.PERMISSION_REQUIRED && !permissionRequestAttempted) {
+            permissionRequestAttempted = true
+            try {
+                Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
+            } catch (_: Throwable) {
+                message = "Could not open the Shizuku permission prompt. Confirm the Shizuku service is running, then tap Request permission."
+            }
+        }
+    }
+
     val title = when (state) {
         AccessState.NOT_INSTALLED -> "SHIZUKU NOT INSTALLED"
         AccessState.NOT_RUNNING -> "SHIZUKU NOT RUNNING"
@@ -139,6 +154,7 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
                     onClick = {
                         try {
                             if (state == AccessState.PERMISSION_REQUIRED) {
+                                permissionRequestAttempted = true
                                 Shizuku.requestPermission(SHIZUKU_REQUEST_CODE)
                             } else {
                                 refresh()
@@ -151,7 +167,7 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
                     enabled = !checking && state != AccessState.READY && state != AccessState.NOT_INSTALLED && state != AccessState.UNSUPPORTED,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (state == AccessState.PERMISSION_REQUIRED) "Request Shizuku permission" else "Refresh connection")
+                    Text(if (state == AccessState.PERMISSION_REQUIRED) "Request permission again" else "Refresh connection")
                 }
                 OutlinedButton(
                     onClick = {
