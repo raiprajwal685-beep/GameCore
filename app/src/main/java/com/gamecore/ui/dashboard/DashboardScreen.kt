@@ -29,7 +29,7 @@ import com.gamecore.data.models.DetectedApp
 import com.gamecore.domain.models.PerformanceMode
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.recognition.InstalledAppScanner
-import com.gamecore.ui.settings.RootShellScreen
+import com.gamecore.ui.settings.RootShellScreen\nimport com.gamecore.ui.settings.ShizukuAccessScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,7 +54,7 @@ fun DashboardScreen() {
     var apps by remember { mutableStateOf<List<DetectedApp>>(emptyList()) }
     var selectedFilter by remember { mutableStateOf(LibraryFilter.ALL) }
     var libraryOpen by remember { mutableStateOf(false) }
-    var rootShellOpen by remember { mutableStateOf(false) }
+    var rootShellOpen by remember { mutableStateOf(false) }\n    var shizukuOpen by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("Scan your launcher apps to build your library.") }
     var usageAccess by remember { mutableStateOf(false) }
@@ -150,7 +150,7 @@ fun DashboardScreen() {
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { rootShellOpen = true }) { Text("Root shell") }
+                    TextButton(onClick = { rootShellOpen = true }) { Text("Root shell") }\n                    TextButton(onClick = { shizukuOpen = true }) { Text("Shizuku") }
                     TextButton(onClick = { libraryOpen = !libraryOpen }) {
                         Text(if (libraryOpen) "Dashboard" else "Library")
                     }
