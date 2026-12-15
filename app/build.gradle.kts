@@ -1,10 +1,5 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
 
-val signingStoreFile = System.getenv("GAMECORE_KEYSTORE_PATH")
-val signingStorePassword = System.getenv("GAMECORE_STORE_PASSWORD")
-val signingKeyAlias = System.getenv("GAMECORE_KEY_ALIAS")
-val signingKeyPassword = System.getenv("GAMECORE_KEY_PASSWORD")
-
 android {
     namespace = "com.gamecore"
     compileSdk = 36
@@ -12,22 +7,11 @@ android {
         applicationId = "com.gamecore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.4"
-    }
-    signingConfigs {
-        create("release") {
-            if (!signingStoreFile.isNullOrBlank()) {
-                storeFile = file(signingStoreFile)
-                storePassword = signingStorePassword
-                keyAlias = signingKeyAlias
-                keyPassword = signingKeyPassword
-            }
-        }
+        versionCode = 6
+        versionName = "1.0.5"
     }
     buildTypes {
         getByName("release") {
-            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
         }
     }
