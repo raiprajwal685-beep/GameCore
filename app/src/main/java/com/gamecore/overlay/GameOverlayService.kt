@@ -1,12 +1,18 @@
 package com.gamecore.overlay
 
 import android.app.Service
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
+import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -48,6 +54,7 @@ class GameOverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        startOverlayForeground()
         if (!android.provider.Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -127,7 +134,10 @@ class GameOverlayService : Service() {
         bottom.addView(metric("TEMP", "— °C", Color.WHITE), weighted())
         card.addView(bottom)
         card.addView(gap(5))
-        card.addView(label("MONITOR  •  TOOLS  •  QUICK SWITCHES", MUTED, 9f, false))
+        val tools = horizontal()
+        tools.addView(action("SCREENSHOT", accent) { openCapture(true) }, weighted())
+        tools.addView(action("RECORD", Color.WHITE) { openCapture(false) }, weighted())
+        card.addView(tools)
     }
 
     private fun renderCompact(card: LinearLayout, accent: Int) {
@@ -148,7 +158,12 @@ class GameOverlayService : Service() {
                 row.addView(metric("GPU", "—", Color.WHITE), weighted())
                 card.addView(row)
             }
-            "TOOLS" -> card.addView(label("SCREENSHOT   RECORD   TIMER   COUNTER", Color.WHITE, 10f, true))
+            "TOOLS" -> {
+                val tools = horizontal()
+                tools.addView(action("SCREENSHOT", accent) { openCapture(true) }, weighted())
+                tools.addView(action("RECORD", Color.WHITE) { openCapture(false) }, weighted())
+                card.addView(tools)
+            }
             "QUICK" -> card.addView(label("DND: —     VIBRATION: —     POPUPS: —", Color.WHITE, 10f, true))
             else -> card.addView(label("VOLUME: SYSTEM CONTROL     BRIGHTNESS: SYSTEM CONTROL", Color.WHITE, 9f, true))
         }
@@ -211,6 +226,32 @@ class GameOverlayService : Service() {
         }
     }
 
+    private fun openCapture(screenshot: Boolean) {
+        val capture = Intent(this, com.gamecore.capture.CaptureActivity::class.java)
+            .putExtra(com.gamecore.capture.CaptureActivity.EXTRA_SCREENSHOT, screenshot)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(capture) }
+    }
+
+    private fun startOverlayForeground() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(OVERLAY_CHANNEL, "GameCore overlay", NotificationManager.IMPORTANCE_LOW))
+        }
+        val stop = Intent(this, GameOverlayService::class.java).setAction(ACTION_STOP)
+        val pending = PendingIntent.getService(this, 7304, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, OVERLAY_CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+        val notification = builder.setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("GameCore overlay active")
+            .setContentText("Tap Stop to close the in-game overlay.")
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Stop", pending).build())
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(OVERLAY_NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else startForeground(OVERLAY_NOTIFICATION, notification)
+    }
+
     private fun horizontal() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun metric(name: String, value: String, tint: Int) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -242,6 +283,8 @@ class GameOverlayService : Service() {
     companion object {
         const val ACTION_STOP = "com.gamecore.overlay.STOP"
         private const val KEY_OVERLAY = "selected_overlay"
+        private const val OVERLAY_CHANNEL = "gamecore_overlay_service"
+        private const val OVERLAY_NOTIFICATION = 7305
         private val RED = Color.rgb(255, 77, 99)
         private val GREEN = Color.rgb(70, 235, 150)
         private val MUTED = Color.rgb(185, 174, 178)
