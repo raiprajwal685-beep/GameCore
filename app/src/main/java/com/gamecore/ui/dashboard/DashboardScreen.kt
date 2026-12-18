@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.gamecore.overlay.GameOverlayService
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
 import com.gamecore.data.models.DetectedApp
@@ -104,6 +105,13 @@ fun DashboardScreen() {
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
             onLibrary = { libraryOpen = true },
+            onOverlay = {
+                if (Settings.canDrawOverlays(context)) {
+                    context.startService(Intent(context, GameOverlayService::class.java))
+                } else {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                }
+            },
             onLaunch = {
                 activeGame?.let { game -> context.packageManager.getLaunchIntentForPackage(game.packageName)?.let(context::startActivity) }
                     ?: run { libraryOpen = true }
@@ -148,7 +156,7 @@ fun DashboardScreen() {
 }
 
 @Composable
-private fun BlueprintDashboardScreen(gameName: String?, usageAccess: Boolean, onRoot: () -> Unit, onShizuku: () -> Unit, onLibrary: () -> Unit, onLaunch: () -> Unit) {
+private fun BlueprintDashboardScreen(gameName: String?, usageAccess: Boolean, onRoot: () -> Unit, onShizuku: () -> Unit, onLibrary: () -> Unit, onOverlay: () -> Unit, onLaunch: () -> Unit) {
     val crimson = androidx.compose.ui.graphics.Color(0xFFDC143C)
     val panel = androidx.compose.ui.graphics.Color(0xFF171116)
     val border = crimson.copy(alpha = 0.78f)
@@ -170,6 +178,7 @@ private fun BlueprintDashboardScreen(gameName: String?, usageAccess: Boolean, on
                             TextButton(onClick = onRoot, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ROOT") }
                             TextButton(onClick = onShizuku, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("SHIZUKU") }
                             TextButton(onClick = onLibrary, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("SETTINGS / LIBRARY") }
+                            TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("OVERLAY") }
                         }
                         Text("SHIZUKU • OPEN ACCESS CHECK", color = androidx.compose.ui.graphics.Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
