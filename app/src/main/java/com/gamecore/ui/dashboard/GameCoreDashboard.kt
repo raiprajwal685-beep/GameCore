@@ -135,7 +135,7 @@ fun GameCoreDashboard(
                 .border(1.dp, GcBright.copy(alpha = 0.42f), LeftPanelShape)
         ) {
             Column(Modifier.fillMaxSize().padding(start = u(16), end = u(28), top = u(10), bottom = u(8))) {
-                SectionEyebrow("GAMES", scale)
+                SectionEyebrow("GAMES", scale.value)
                 Spacer(Modifier.height(u(5)))
                 if (games.isEmpty()) {
                     Text("No games found", color = GcMuted, fontSize = (11 * scale.value).sp)
@@ -161,7 +161,7 @@ fun GameCoreDashboard(
                     }
                 }
                 Spacer(Modifier.height(u(8)))
-                SectionEyebrow("LIVE STATUS", scale)
+                SectionEyebrow("LIVE STATUS", scale.value)
                 Spacer(Modifier.height(u(5)))
                 val statusItems = listOf("PING" to "—", "TEMP" to "—", "CPU" to "—", "GPU" to "—")
                 Column(verticalArrangement = Arrangement.spacedBy(u(5))) {
@@ -201,9 +201,9 @@ fun GameCoreDashboard(
                 Text(selectedMode.subtitle, color = GcMuted, fontSize = (9 * scale.value).sp)
                 Spacer(Modifier.height(u(13)))
                 Row(horizontalArrangement = Arrangement.spacedBy(u(18))) {
-                    ModePips("CPU", selectedMode.cpu, scale)
-                    ModePips("GPU", selectedMode.gpu, scale)
-                    ModePips("FAN", selectedMode.fan, scale)
+                    ModePips("CPU", selectedMode.cpu, scale.value)
+                    ModePips("GPU", selectedMode.gpu, scale.value)
+                    ModePips("FAN", selectedMode.fan, scale.value)
                 }
                 Spacer(Modifier.height(u(10)))
                 Text("TAP TO CHANGE MODE  ⌄", color = GcBright, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.2 * scale.value).sp)
