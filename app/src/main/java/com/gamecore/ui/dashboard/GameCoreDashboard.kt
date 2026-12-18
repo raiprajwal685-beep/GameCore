@@ -330,28 +330,13 @@ private val OctagonShape = object : Shape {
             lineTo(cut, size.height); lineTo(0f, size.height - cut); lineTo(0f, cut); close()
         })
 }
-private val LeftPanelShape = polygonShape { w, h -> moveTo(0f,0f); lineTo(w,0f); lineTo(w - 20f,h); lineTo(0f,h); close() }
-private val LeftFooterShape = polygonShape { w, h -> moveTo(0f,0f); lineTo(w - 26f,0f); lineTo(w,h); lineTo(0f,h); close() }
-private val RightFooterShape = polygonShape { w, h -> moveTo(26f,0f); lineTo(w,0f); lineTo(w,h); lineTo(0f,h); close() }
-private val LaunchShape = polygonShape { w, h -> moveTo(18f,0f); lineTo(w,0f); lineTo(w,h); lineTo(0f,h); close() }
-private val CutCornerShapeSmall = polygonShape { w, h -> val c = 9f; moveTo(0f,0f); lineTo(w-c,0f); lineTo(w,c); lineTo(w,h); lineTo(c,h); lineTo(0f,h-c); close() }
-private val CutCornerShapeLarge = polygonShape { w, h -> val c = 18f; moveTo(0f,0f); lineTo(w-c,0f); lineTo(w,c); lineTo(w,h); lineTo(c,h); lineTo(0f,h-c); close() }
-
-private fun polygonShape(path: PathBuilder.() -> Unit): Shape = object : Shape {
+private fun polygonShape(builder: (Float, Float) -> Path): Shape = object : Shape {
     override fun createOutline(size: Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density) =
-        androidx.compose.ui.graphics.Outline.Generic(PathBuilder().apply { path(); build(size) })
+        androidx.compose.ui.graphics.Outline.Generic(builder(size.width, size.height))
 }
-private class PathBuilder {
-    private val path = Path()
-    private var width = 0f
-    private var height = 0f
-    fun moveTo(x: Float, y: Float) { path.moveTo(x, y) }
-    fun lineTo(x: Float, y: Float) { path.lineTo(x, y) }
-    fun close() { path.close() }
-    fun build(size: Size): Path {
-        // Coordinates are authored in the design's 960x432 coordinate space;
-        // scale them to each shape's actual bounds.
-        val matrix = androidx.compose.ui.graphics.Matrix()
-        return path.apply { transform(matrix) }
-    }
-}
+private val LeftPanelShape = polygonShape { w, h -> Path().apply { moveTo(0f,0f); lineTo(w,0f); lineTo(w - 20f,h); lineTo(0f,h); close() } }
+private val LeftFooterShape = polygonShape { w, h -> Path().apply { moveTo(0f,0f); lineTo(w - 26f,0f); lineTo(w,h); lineTo(0f,h); close() } }
+private val RightFooterShape = polygonShape { w, h -> Path().apply { moveTo(26f,0f); lineTo(w,0f); lineTo(w,h); lineTo(0f,h); close() } }
+private val LaunchShape = polygonShape { w, h -> Path().apply { moveTo(18f,0f); lineTo(w,0f); lineTo(w,h); lineTo(0f,h); close() } }
+private val CutCornerShapeSmall = polygonShape { w, h -> Path().apply { val cut = 9f; moveTo(0f,0f); lineTo(w-cut,0f); lineTo(w,cut); lineTo(w,h); lineTo(cut,h); lineTo(0f,h-cut); close() } }
+private val CutCornerShapeLarge = polygonShape { w, h -> Path().apply { val cut = 18f; moveTo(0f,0f); lineTo(w-cut,0f); lineTo(w,cut); lineTo(w,h); lineTo(cut,h); lineTo(0f,h-cut); close() } }
