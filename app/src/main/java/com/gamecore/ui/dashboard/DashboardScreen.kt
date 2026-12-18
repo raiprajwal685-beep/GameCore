@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.gamecore.overlay.GameOverlayService
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
 import com.gamecore.data.models.DetectedApp
@@ -104,6 +105,13 @@ fun DashboardScreen() {
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
             onLibrary = { libraryOpen = true },
+            onOverlay = {
+                if (Settings.canDrawOverlays(context)) {
+                    context.startService(Intent(context, GameOverlayService::class.java))
+                } else {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                }
+            },
             onLaunch = { selectedName ->
                 val game = apps.firstOrNull { it.category == AppCategory.GAME && it.label == selectedName } ?: activeGame
                 game?.let { context.packageManager.getLaunchIntentForPackage(it.packageName)?.let(context::startActivity) }
