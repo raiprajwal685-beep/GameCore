@@ -102,7 +102,7 @@ class GameCoreSettings(context: Context) {
     }
 
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
-        runCatching { enumValueOf<T>(raw ?: return fallback) }.getOrDefault(fallback)
+        if (raw == null) fallback else runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
 }
 
 data class AccessSnapshot(val rootAvailable: Boolean, val shizukuInstalled: Boolean, val shizukuBinderAlive: Boolean, val shizukuPermissionGranted: Boolean) {
