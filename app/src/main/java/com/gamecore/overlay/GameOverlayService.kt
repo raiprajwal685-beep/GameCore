@@ -63,7 +63,6 @@ class GameOverlayService : Service() {
         }
         params = windowParams
         render()
-        overlayView?.let { windowManager.addView(it, windowParams) }
     }
 
     private fun render() {
@@ -144,27 +143,34 @@ class GameOverlayService : Service() {
         })
         root.setOnTouchListener(dragListener())
         overlayView = root
+        params?.let { windowParams -> runCatching { windowManager.addView(root, windowParams) } }
     }
 
-    private fun dragListener() = View.OnTouchListener { view, event ->
+    private fun dragListener(): View.OnTouchListener {
+        var downRawX = 0f
+        var downRawY = 0f
+        var downX = 0
+        var downY = 0
+        return View.OnTouchListener { view, event ->
         val windowParams = params ?: return@OnTouchListener false
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                view.setTag(TAG_RAW_X, event.rawX)
-                view.setTag(TAG_RAW_Y, event.rawY)
-                view.setTag(TAG_POS_X, windowParams.x)
-                view.setTag(TAG_POS_Y, windowParams.y)
+                downRawX = event.rawX
+                downRawY = event.rawY
+                downX = windowParams.x
+                downY = windowParams.y
                 true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = (event.rawX - (view.getTag(TAG_RAW_X) as Float)).toInt()
-                val dy = (event.rawY - (view.getTag(TAG_RAW_Y) as Float)).toInt()
-                windowParams.x = ((view.getTag(TAG_POS_X) as Int) - dx).coerceAtLeast(0)
-                windowParams.y = ((view.getTag(TAG_POS_Y) as Int) + dy).coerceAtLeast(0)
+                val dx = (event.rawX - downRawX).toInt()
+                val dy = (event.rawY - downRawY).toInt()
+                windowParams.x = (downX - dx).coerceAtLeast(0)
+                windowParams.y = (downY + dy).coerceAtLeast(0)
                 runCatching { windowManager.updateViewLayout(view, windowParams) }
                 true
             }
             else -> false
+        }
         }
     }
 
@@ -205,8 +211,3 @@ class GameOverlayService : Service() {
         private const val KEY_MODE = "selected_mode"
     }
 }
-
-private const val TAG_RAW_X = 0x6A110001
-private const val TAG_RAW_Y = 0x6A110002
-private const val TAG_POS_X = 0x6A110003
-private const val TAG_POS_Y = 0x6A110004
