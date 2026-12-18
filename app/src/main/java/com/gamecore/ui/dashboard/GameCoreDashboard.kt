@@ -65,6 +65,7 @@ fun GameCoreDashboard(
     onRoot: () -> Unit,
     onShizuku: () -> Unit,
     onLibrary: () -> Unit,
+    onOverlay: () -> Unit,
     onLaunch: (String?) -> Unit
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
@@ -118,7 +119,10 @@ fun GameCoreDashboard(
                 Text("SHIZUKU", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = onLibrary, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("SETTINGS / LIBRARY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
+                Text("LIBRARY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
+                Text("OVERLAY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
             }
         }
 
