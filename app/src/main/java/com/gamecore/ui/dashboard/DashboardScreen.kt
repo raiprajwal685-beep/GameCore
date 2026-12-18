@@ -98,14 +98,15 @@ fun DashboardScreen() {
     if (rootShellOpen) { RootShellScreen(onBack = { rootShellOpen = false }); return }
     if (shizukuOpen) { ShizukuAccessScreen(onBack = { shizukuOpen = false }); return }
     if (!libraryOpen) {
-        BlueprintDashboardScreen(
-            gameName = activeGame?.label,
-            usageAccess = usageAccess,
+        GameCoreDashboard(
+            games = apps.filter { it.category == AppCategory.GAME }.map { it.label },
+            activeGame = activeGame?.label,
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
             onLibrary = { libraryOpen = true },
-            onLaunch = {
-                activeGame?.let { game -> context.packageManager.getLaunchIntentForPackage(game.packageName)?.let(context::startActivity) }
+            onLaunch = { selectedName ->
+                val game = apps.firstOrNull { it.category == AppCategory.GAME && it.label == selectedName } ?: activeGame
+                game?.let { context.packageManager.getLaunchIntentForPackage(it.packageName)?.let(context::startActivity) }
                     ?: run { libraryOpen = true }
             }
         )
