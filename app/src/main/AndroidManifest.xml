@@ -18,6 +18,8 @@
     <application
         android:name=".GameCoreApplication"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="GameCore"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
