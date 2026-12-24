@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +74,12 @@ fun GameCoreDashboard(
     var modePanelOpen by remember { mutableStateOf(false) }
     val selectedMode = dashboardModes.first { it.id == selectedModeId }
     val selectedGameName = games.getOrNull(selectedGame) ?: activeGame ?: "NO GAME SELECTED"
+    // Let the in-game overlay show the mode picked here (selection only, nothing is applied yet).
+    val appContext = LocalContext.current
+    LaunchedEffect(selectedModeId) {
+        appContext.getSharedPreferences("gamecore_overlay", android.content.Context.MODE_PRIVATE)
+            .edit().putString("selected_mode", selectedMode.title).apply()
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(GcBg)) {
         val scale = minOf(maxWidth / 960f, maxHeight / 432f)

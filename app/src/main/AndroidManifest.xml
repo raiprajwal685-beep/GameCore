@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Overlay brightness slider (user grants "Modify system settings") -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Lists the app under "Do Not Disturb access" for the overlay DND switch -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
