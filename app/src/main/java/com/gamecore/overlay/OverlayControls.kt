@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
+import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.monitoring.AndroidBatteryMonitor
 import com.gamecore.monitoring.AndroidBatteryThermalMonitor
 import com.gamecore.monitoring.AndroidMemoryMonitor
@@ -130,8 +131,8 @@ class OverlayControls(private val context: Context) {
         runCatching { audio.ringerMode = target }
     }
 
-    /** Title of the mode picked on the dashboard (selection only; nothing is applied to the device yet). */
-    fun selectedMode(): String? = prefs.getString(KEY_MODE, null)
+    /** Label of the mode picked on the dashboard; the booster applies it when a game is launched. */
+    fun selectedMode(): String? = runCatching { GameCoreSettings(context).load().selectedMode.label }.getOrNull()
 
     // Small popups: only the preference is stored; the notification listener is not built yet -----
 
@@ -150,6 +151,5 @@ class OverlayControls(private val context: Context) {
     companion object {
         private const val PREFS = "gamecore_overlay"
         private const val KEY_POPUPS = "small_popups"
-        private const val KEY_MODE = "selected_mode"
     }
 }

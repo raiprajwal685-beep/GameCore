@@ -42,7 +42,7 @@ internal object OverlayIcons {
     const val TIMER = "M7 3h10 M7 21h10 M8 3v3.5L12 12l-4 5.5V21 M16 3v3.5L12 12l4 5.5V21"
     const val COUNTER = "M6 5v14 M10 5v14 M14 5v14 M18 5v14 M3.5 17L20.5 7"
     const val STOPWATCH = "M12 21a7 7 0 1 0 0-14a7 7 0 0 0 0 14z M12 10v4 M10 2.5h4 M18.5 6.5l1.5-1.5"
-    const val MORE = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M17 14v6 M14 17h6"
+    const val BOOST = "M12 3c3 2 5 5 5 9l-2 3H9l-2-3c0-4 2-7 5-9z M9 15l-2 4 M15 15l2 4 M12 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3"
     const val DND = "M20.5 13.2A8.5 8.5 0 1 1 10.8 3.5a6.6 6.6 0 0 0 9.7 9.7z"
     const val VIBRATION = "M8 5h8a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M3.5 9v6 M20.5 9v6"
     const val POPUPS = "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z M10 20.5a2 2 0 0 0 4 0"

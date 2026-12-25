@@ -2,6 +2,7 @@ package com.gamecore.core.shizuku
 
 import android.system.Os
 import androidx.annotation.Keep
+import com.gamecore.booster.GameModeCommands
 import java.util.concurrent.TimeUnit
 
 /**
@@ -31,9 +32,18 @@ class GameCoreShizukuService : IGameCoreShizukuService.Stub() {
                 else "Command failed (${child.exitValue()}):\n" + output.take(MAX_OUTPUT_CHARS)
             }
         } catch (error: Exception) {
-            "Command error: ${'$'}{error.javaClass.simpleName}: ${'$'}{error.message.orEmpty()}"
+            "Command error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
         }
     }
+
+    override fun setGameMode(mode: String, packageName: String): String =
+        formatGameModeResult(GameModeCommands.run(GameModeCommands.planSet(mode, packageName), asRoot = false))
+
+    override fun resetGameMode(packageName: String): String =
+        formatGameModeResult(GameModeCommands.run(GameModeCommands.planReset(packageName), asRoot = false))
+
+    private fun formatGameModeResult(result: GameModeCommands.Exec): String =
+        (if (result.ok) "ok: " else "error: ") + result.detail
 
     private companion object { const val MAX_OUTPUT_CHARS = 12_000 }
 }

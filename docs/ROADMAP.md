@@ -7,4 +7,9 @@
 - [ ] Device capability discovery and safe operation registry.
 - [ ] Profile transactions, rollback, and restore.
 - [ ] Verified monitoring sources.
+- [x] Four overlay layouts, foreground service and floating-window lifecycle.
+- [x] Game booster session: background trim, Game Mode (Shizuku or root), optional DND, restore on exit.
+- [ ] Verify `cmd game` syntax on real devices and add per-game booster options.
+- [ ] Notification listener for small popups; timer tool.
+- [ ] Verified FPS, CPU and GPU sources.
 - [ ] Dual Energy Rail overlay and device testing.

@@ -1,10 +1,16 @@
 package com.gamecore.overlay
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -24,11 +30,21 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.gamecore.booster.BoosterEngine
+import com.gamecore.capture.CaptureActivity
+import com.gamecore.recognition.ForegroundAppTracker
+import com.gamecore.runtime.GameCoreSettings
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
  * In-game overlay with four live-switching layouts (Core, Compact, X Mode, Nostalgia).
+ *
+ * It runs as a foreground service so Android does not kill it once a game takes the screen, and it
+ * owns the booster session: started with [EXTRA_GAME_PACKAGE] it applies the booster, watches for
+ * the game closing, and restores everything it changed when the session ends or the service dies.
  *
  * Every layout uses a WRAP_CONTENT window, so transparent areas stay touchable for the game.
  * Telemetry that Android does not expose to a normal app (FPS, CPU, GPU) shows a dash instead
@@ -49,6 +65,17 @@ class GameOverlayService : Service() {
     private var counter = 0
     private var stopwatchStart = 0L
 
+    private lateinit var booster: BoosterEngine
+    private lateinit var tracker: ForegroundAppTracker
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private var gamePackage: String? = null
+    private var sessionStartedAt = 0L
+    private var gameSeen = false
+    private var leftSince = 0L
+    private var checking = false
+    private var ending = false
+    private var destroyed = false
+
     private enum class Overlay(val label: String) {
         CORE("Core Mode"), COMPACT("Compact"), X_MODE("X Mode"), NOSTALGIA("Nostalgia");
 
@@ -68,7 +95,7 @@ class GameOverlayService : Service() {
         TIMER("Timer", OverlayIcons.TIMER, false),
         COUNTER("Counter", OverlayIcons.COUNTER, false),
         STOPWATCH("Stopwatch", OverlayIcons.STOPWATCH, false),
-        MORE("More", OverlayIcons.MORE, false)
+        BOOST("Boost", OverlayIcons.BOOST, false)
     }
 
     private enum class Toggle(val label: String, val short: String, val icon: String) {
@@ -101,18 +128,32 @@ class GameOverlayService : Service() {
         super.onCreate()
         windows = getSystemService(WINDOW_SERVICE) as WindowManager
         controls = OverlayControls(this)
+        booster = BoosterEngine(this)
+        tracker = ForegroundAppTracker(this)
+        running = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android requires this within seconds of startForegroundService(), so it comes first.
+        startOverlayForeground()
+
         if (intent?.action == ACTION_STOP) {
-            stopSelf()
+            endSession("Overlay closed", closeOverlay = true)
             return START_NOT_STICKY
         }
-        if (!Settings.canDrawOverlays(this)) {
+
+        val requested = intent?.getStringExtra(EXTRA_GAME_PACKAGE)
+        if (requested != null && !ending) beginSession(requested)
+
+        if (Settings.canDrawOverlays(this)) {
+            render()
+        } else if (gamePackage != null) {
+            // No overlay permission, but the booster session still needs its restore-on-exit watcher.
+            clearWindows()
+            startTicker()
+        } else {
             stopSelf()
-            return START_NOT_STICKY
         }
-        render()
         return START_NOT_STICKY
     }
 
@@ -127,6 +168,10 @@ class GameOverlayService : Service() {
             Overlay.X_MODE -> addWindow(buildXMode(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, false)
             Overlay.NOSTALGIA -> addWindow(buildNostalgia(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 0, false)
         }
+        startTicker()
+    }
+
+    private fun startTicker() {
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, TICK_MS)
     }
@@ -189,6 +234,7 @@ class GameOverlayService : Service() {
     private fun tick() {
         snap = controls.snapshot()
         for (refresh in refreshers.toList()) runCatching { refresh() }
+        watchSession()
     }
 
     // Actions ---------------------------------------------------------------------------------
@@ -224,12 +270,133 @@ class GameOverlayService : Service() {
                     toast(String.format(Locale.US, "Stopwatch: %02d:%02d", seconds / 60L, seconds % 60L))
                 }
             }
-            else -> toast("${tool.label} is not available yet")
+            Tool.SCREENSHOT -> openCapture(screenshot = true)
+            Tool.RECORD -> openCapture(screenshot = false)
+            Tool.BOOST -> boostNow()
+            Tool.TIMER -> toast("Timer is not available yet")
         }
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: String, long: Boolean = false) {
+        if (destroyed) return
+        Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openCapture(screenshot: Boolean) {
+        val capture = Intent(this, CaptureActivity::class.java)
+            .putExtra(CaptureActivity.EXTRA_SCREENSHOT, screenshot)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(capture) }.onFailure { toast("Could not open screen capture") }
+    }
+
+    // Booster session -------------------------------------------------------------------------
+
+    private fun beginSession(pkg: String) {
+        gamePackage = pkg
+        sessionStartedAt = SystemClock.elapsedRealtime()
+        gameSeen = false
+        leftSince = 0L
+        val mode = GameCoreSettings(this).load().selectedMode
+        worker.execute {
+            val report = runCatching { booster.start(pkg, mode) }.getOrNull()
+            handler.post {
+                if (report != null) toast("Boost: ${report.summary()}", long = true)
+                else toast("Boost could not start")
+            }
+        }
+    }
+
+    /** One-off background trim from the Boost button. The toast shows what was really measured. */
+    private fun boostNow() {
+        toast("Trimming background apps\u2026")
+        worker.execute {
+            val step = runCatching { booster.boostNow().steps.firstOrNull() }.getOrNull()
+            handler.post { toast(step?.detail ?: "Boost failed", long = true) }
+        }
+    }
+
+    /** Ends the session when the game has been out of the foreground for a while. */
+    private fun watchSession() {
+        val game = gamePackage ?: return
+        if (ending || checking || !tracker.hasUsageAccess()) return
+        checking = true
+        worker.execute {
+            val current = runCatching { tracker.currentForegroundPackage() }.getOrNull()
+            handler.post {
+                checking = false
+                onForeground(game, current)
+            }
+        }
+    }
+
+    private fun onForeground(game: String, current: String?) {
+        if (ending || destroyed || game != gamePackage) return
+        val now = SystemClock.elapsedRealtime()
+        when {
+            // Screen off, or a long-running foreground app produced no recent event: unknown, keep going.
+            current == null -> Unit
+            current == game -> {
+                gameSeen = true
+                leftSince = 0L
+            }
+            // Notification shade, permission and capture dialogs.
+            current == SYSTEM_UI -> Unit
+            gameSeen -> {
+                if (leftSince == 0L) leftSince = now
+                if (now - leftSince >= LEAVE_GRACE_MS) endSession("Game closed", closeOverlay = true)
+            }
+            now - sessionStartedAt >= NEVER_STARTED_MS -> endSession("Game did not start", closeOverlay = true)
+        }
+    }
+
+    /** Restores what the booster changed, then optionally closes the overlay. Safe to call twice. */
+    private fun endSession(reason: String, closeOverlay: Boolean) {
+        if (ending) return
+        ending = true
+        handler.removeCallbacks(ticker)
+        worker.execute {
+            val report = runCatching { booster.stop() }.getOrNull()
+            handler.post {
+                val restored = report?.takeIf { it.steps.isNotEmpty() }
+                toast(if (restored != null) "$reason. Restored: ${restored.summary()}" else reason)
+                if (closeOverlay) stopSelf()
+            }
+        }
+    }
+
+    private fun startOverlayForeground() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "GameCore overlay", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val stop = Intent(this, GameOverlayService::class.java).setAction(ACTION_STOP)
+        val stopPending = PendingIntent.getService(
+            this, 7304, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        @Suppress("DEPRECATION")
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        builder.setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("GameCore overlay active")
+            .setContentText("Tap Stop to close the overlay and restore your settings.")
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Stop", stopPending).build())
+        packageManager.getLaunchIntentForPackage(packageName)?.let { open ->
+            builder.setContentIntent(
+                PendingIntent.getActivity(
+                    this, 7303, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+        }
+        val notification = builder.build()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     // Formatting ------------------------------------------------------------------------------
@@ -340,7 +507,7 @@ class GameOverlayService : Service() {
 
     private fun closeButton(size: Int): CircleIconButton {
         val button = CircleIconButton(this, OverlayIcons.CLOSE, "Close overlay", size)
-        button.setOnClickListener { stopSelf() }
+        button.setOnClickListener { endSession("Overlay closed", closeOverlay = true) }
         return button
     }
 
@@ -805,7 +972,7 @@ class GameOverlayService : Service() {
         listOf(Tool.SCREENSHOT, Tool.RECORD, Tool.TIMER).forEachIndexed { index, tool ->
             bar.put(toolButton(tool), 32 + index * 54, 44, 44, 44)
         }
-        listOf(Tool.COUNTER, Tool.STOPWATCH, Tool.MORE).forEachIndexed { index, tool ->
+        listOf(Tool.COUNTER, Tool.STOPWATCH, Tool.BOOST).forEachIndexed { index, tool ->
             bar.put(toolButton(tool), 516 + index * 54, 44, 44, 44)
         }
         bar.put(switchButton(36), 206, 48, 36, 36)
@@ -824,8 +991,13 @@ class GameOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        running = false
         handler.removeCallbacksAndMessages(null)
         clearWindows()
+        // If the service is killed or stopped some other way, still put the phone back as it was.
+        if (!ending) worker.execute { runCatching { booster.stop() } }
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -833,8 +1005,20 @@ class GameOverlayService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.gamecore.overlay.STOP"
+        const val EXTRA_GAME_PACKAGE = "com.gamecore.overlay.GAME_PACKAGE"
+
+        /** True while the service is alive, so the dashboard can show the real overlay state. */
+        @Volatile
+        var running: Boolean = false
+            private set
+
         private const val KEY_OVERLAY = "selected_overlay"
         private const val TICK_MS = 1500L
+        private const val LEAVE_GRACE_MS = 20_000L
+        private const val NEVER_STARTED_MS = 60_000L
+        private const val SYSTEM_UI = "com.android.systemui"
+        private const val CHANNEL = "gamecore_overlay_service"
+        private const val NOTIFICATION_ID = 7305
         private const val DASH = "\u2014"
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

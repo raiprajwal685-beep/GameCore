@@ -3,12 +3,15 @@ package com.gamecore.runtime
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import com.gamecore.overlay.GameOverlayService
 import rikka.shizuku.Shizuku
 import java.io.File
@@ -265,17 +268,33 @@ class QuickTools {
 
 object OverlayController {
     fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    /** Opens GameCore's own "display over other apps" page, not the generic app list. */
     fun requestPermission(context: Context) {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
     }
-    fun start(context: Context): Boolean {
-        if (!hasPermission(context)) return false
+
+    /** True while the overlay service is alive in this process. */
+    fun isRunning(): Boolean = GameOverlayService.running
+
+    /**
+     * Starts the overlay as a foreground service so Android keeps it alive over a game. With a
+     * [gamePackage] it also starts the booster session for that game, which works without the
+     * overlay permission too (the overlay just stays hidden).
+     */
+    fun start(context: Context, gamePackage: String? = null): Boolean {
+        if (gamePackage == null && !hasPermission(context)) return false
         val intent = Intent(context, GameOverlayService::class.java)
-        runCatching { context.startService(intent) }.onFailure { return false }
-        return true
+        if (gamePackage != null) intent.putExtra(GameOverlayService.EXTRA_GAME_PACKAGE, gamePackage)
+        return runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
     }
+
+    /** Closes the overlay and restores whatever the booster changed. */
     fun stop(context: Context) {
-        context.stopService(Intent(context, GameOverlayService::class.java))
+        val intent = Intent(context, GameOverlayService::class.java).setAction(GameOverlayService.ACTION_STOP)
+        runCatching { ContextCompat.startForegroundService(context, intent) }
     }
 }
 

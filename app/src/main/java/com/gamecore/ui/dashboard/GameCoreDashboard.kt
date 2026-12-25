@@ -31,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamecore.runtime.GameCoreSettings
+import com.gamecore.runtime.GameMode
 
 private val GcBg = Color(0xFF060508)
 private val GcPanel = Color(0xD9160C11)
@@ -58,7 +60,30 @@ private val dashboardModes = listOf(
     DashboardMode("ultrasaver", "Ultra Power Saver", "Minimum clocks, maximum battery", 1, 1, 1, false)
 )
 
-/** Compose recreation of the supplied Main.dc.html artboard, with later GameCore layout decisions. */
+private fun GameMode.dashboardId(): String = when (this) {
+    GameMode.OVERCLOCK -> "overclock"
+    GameMode.DIABLO -> "diablo"
+    GameMode.PERFORMANCE -> "performance"
+    GameMode.STANDARD -> "standard"
+    GameMode.POWER_SAVER -> "powersaver"
+    GameMode.ULTRA_POWER_SAVER -> "ultrasaver"
+}
+
+private fun gameModeFor(id: String): GameMode = when (id) {
+    "overclock" -> GameMode.OVERCLOCK
+    "diablo" -> GameMode.DIABLO
+    "performance" -> GameMode.PERFORMANCE
+    "powersaver" -> GameMode.POWER_SAVER
+    "ultrasaver" -> GameMode.ULTRA_POWER_SAVER
+    else -> GameMode.STANDARD
+}
+
+/**
+ * Compose recreation of the supplied Main.dc.html artboard, with later GameCore layout decisions.
+ *
+ * [liveStatus] maps PING / TEMP / CPU / GPU to display text; anything missing shows a dash so an
+ * unavailable reading is never invented. [overlayOn] is the real state of the overlay service.
+ */
 @Composable
 fun GameCoreDashboard(
     games: List<String>,
@@ -67,19 +92,19 @@ fun GameCoreDashboard(
     onShizuku: () -> Unit,
     onLibrary: () -> Unit,
     onOverlay: () -> Unit,
-    onLaunch: (String?) -> Unit
+    onLaunch: (String?) -> Unit,
+    onBooster: () -> Unit = {},
+    overlayOn: Boolean = false,
+    liveStatus: Map<String, String> = emptyMap()
 ) {
+    val appContext = LocalContext.current
+    // The picked mode is saved, so the overlay and the booster read the same choice.
+    val settings = remember { GameCoreSettings(appContext) }
     var selectedGame by remember(games) { mutableIntStateOf(0) }
-    var selectedModeId by remember { mutableStateOf("performance") }
+    var selectedModeId by remember { mutableStateOf(settings.load().selectedMode.dashboardId()) }
     var modePanelOpen by remember { mutableStateOf(false) }
     val selectedMode = dashboardModes.first { it.id == selectedModeId }
     val selectedGameName = games.getOrNull(selectedGame) ?: activeGame ?: "NO GAME SELECTED"
-    // Let the in-game overlay show the mode picked here (selection only, nothing is applied yet).
-    val appContext = LocalContext.current
-    LaunchedEffect(selectedModeId) {
-        appContext.getSharedPreferences("gamecore_overlay", android.content.Context.MODE_PRIVATE)
-            .edit().putString("selected_mode", selectedMode.title).apply()
-    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(GcBg)) {
         val scale = minOf(maxWidth / 960f, maxHeight / 432f)
@@ -125,11 +150,27 @@ fun GameCoreDashboard(
             TextButton(onClick = onShizuku, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
                 Text("SHIZUKU", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
             }
+            TextButton(onClick = onBooster, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
+                Text("BOOST", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
+            }
             TextButton(onClick = onLibrary, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
                 Text("LIBRARY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
             }
-            TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("OVERLAY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
+            // Shows the real overlay state and toggles it, with a touch target of at least 48dp.
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(u(6)))
+                    .clickable(onClick = onOverlay)
+                    .padding(horizontal = u(10)),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(u(6))
+            ) {
+                Box(Modifier.size(u(7)).clip(RoundedCornerShape(50)).background(if (overlayOn) GcCrimson else Color.White.copy(alpha = .28f)))
+                Text(
+                    if (overlayOn) "OVERLAY ON" else "OVERLAY OFF",
+                    color = if (overlayOn) GcBright else GcMuted,
+                    fontSize = (10 * scale.value).sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
@@ -170,7 +211,7 @@ fun GameCoreDashboard(
                 Spacer(Modifier.height(u(8)))
                 SectionEyebrow("LIVE STATUS", scale.value)
                 Spacer(Modifier.height(u(5)))
-                val statusItems = listOf("PING" to "—", "TEMP" to "—", "CPU" to "—", "GPU" to "—")
+                val statusItems = listOf("PING", "TEMP", "CPU", "GPU").map { it to (liveStatus[it] ?: "—") }
                 Column(verticalArrangement = Arrangement.spacedBy(u(5))) {
                     statusItems.chunked(2).forEach { rowItems ->
                         Row(horizontalArrangement = Arrangement.spacedBy(u(6))) {
@@ -294,7 +335,11 @@ fun GameCoreDashboard(
                                         .clip(CutCornerShapeSmall)
                                         .background(if (selected) Brush.linearGradient(listOf(Color(0xA8FF4D63), Color(0xB5220A14))) else Brush.linearGradient(listOf(Color(0x442A2024), Color(0x88200D14))))
                                         .border(1.dp, if (selected) GcBright else Color.White.copy(alpha = .18f), CutCornerShapeSmall)
-                                        .clickable { selectedModeId = mode.id; modePanelOpen = false }
+                                        .clickable {
+                                            selectedModeId = mode.id
+                                            modePanelOpen = false
+                                            settings.save(settings.load().copy(selectedMode = gameModeFor(mode.id)))
+                                        }
                                         .padding(u(5)),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center

@@ -102,9 +102,31 @@ object ShizukuController {
         catch (error: Exception) {
             remoteService = null
             mutableStatus.value = ShizukuStatus.CONNECTING
-            "Shizuku call failed: ${'$'}{error.message.orEmpty()}"
+            "Shizuku call failed: ${error.message.orEmpty()}"
         }
     }
+
+    /** Sets Android's Game Mode for one package. Blocking: call from a worker thread. */
+    fun setGameMode(mode: String, packageName: String): Pair<Boolean, String> =
+        callGameMode { it.setGameMode(mode, packageName) }
+
+    /** Returns one package's Game Mode to the system default. Blocking: worker thread only. */
+    fun resetGameMode(packageName: String): Pair<Boolean, String> =
+        callGameMode { it.resetGameMode(packageName) }
+
+    private fun callGameMode(call: (IGameCoreShizukuService) -> String): Pair<Boolean, String> {
+        val service = remoteService ?: return Pair(false, "Shizuku service is not connected.")
+        return try {
+            val reply = call(service)
+            Pair(reply.startsWith("ok:"), reply.substringAfter(':').trim())
+        } catch (error: Exception) {
+            remoteService = null
+            mutableStatus.value = ShizukuStatus.CONNECTING
+            Pair(false, "Shizuku call failed: ${error.message.orEmpty()}")
+        }
+    }
+
+    fun isReady(): Boolean = remoteService != null && mutableStatus.value == ShizukuStatus.READY
 
     fun privilegeUid(): Int? = try {
         if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) Shizuku.getUid() else null

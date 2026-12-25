@@ -1,8 +1,7 @@
 package com.gamecore.ui.dashboard
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,19 +22,24 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.gamecore.booster.PingProbe
 import com.gamecore.overlay.GameOverlayService
+import com.gamecore.runtime.OverlayController
+import com.gamecore.runtime.TelemetryReader
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
 import com.gamecore.data.models.DetectedApp
 import com.gamecore.domain.models.PerformanceMode
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.recognition.InstalledAppScanner
+import com.gamecore.ui.settings.BoosterSettingsScreen
 import com.gamecore.ui.settings.RootShellScreen
 import com.gamecore.ui.settings.ShizukuAccessScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 private enum class LibraryFilter(val title: String, val category: AppCategory?) {
     ALL("All", null), GAMES("Games", AppCategory.GAME), NORMAL("Normal", AppCategory.NORMAL), UNKNOWN("Unrecognized", AppCategory.UNRECOGNIZED)
@@ -54,11 +58,15 @@ fun DashboardScreen() {
     var libraryOpen by remember { mutableStateOf(false) }
     var rootShellOpen by remember { mutableStateOf(false) }
     var shizukuOpen by remember { mutableStateOf(false) }
+    var boosterOpen by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("Scan your launcher apps to build your library.") }
     var usageAccess by remember { mutableStateOf(false) }
     var foregroundPackage by remember { mutableStateOf<String?>(null) }
     var resumed by remember { mutableStateOf(lifecycleOwner?.lifecycle?.currentState == Lifecycle.State.RESUMED) }
+    var overlayOn by remember { mutableStateOf(GameOverlayService.running) }
+    var overlayPermissionPending by remember { mutableStateOf(false) }
+    var liveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     fun scanApps() {
         scope.launch {
@@ -85,6 +93,27 @@ fun DashboardScreen() {
         onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
     LaunchedEffect(Unit) { scanApps() }
+    // Overlay button: start it as soon as the user comes back from granting the permission, and keep
+    // the button in step with the real service state.
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        if (overlayPermissionPending) {
+            overlayPermissionPending = false
+            if (OverlayController.hasPermission(context)) OverlayController.start(context)
+        }
+        while (true) {
+            overlayOn = GameOverlayService.running
+            delay(1_000L)
+        }
+    }
+    // Live status only runs while the dashboard is on screen. Ping is a plain TCP connect time.
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        while (true) {
+            liveStatus = withContext(Dispatchers.IO) { readLiveStatus(context) }
+            delay(3_000L)
+        }
+    }
     LaunchedEffect(resumed) { if (resumed) usageAccess = withContext(Dispatchers.IO) { foregroundTracker.hasUsageAccess() } }
     LaunchedEffect(resumed, usageAccess, apps) {
         if (resumed && usageAccess) while (true) {
@@ -96,27 +125,50 @@ fun DashboardScreen() {
     val visibleApps = remember(apps, selectedFilter) { apps.filter { selectedFilter.category == null || it.category == selectedFilter.category } }
     val activeGame = remember(apps, foregroundPackage) { apps.firstOrNull { it.packageName == foregroundPackage && it.category == AppCategory.GAME } }
 
+    // Games start a booster session first; other apps just open.
+    fun launchApp(app: DetectedApp) {
+        val launch = context.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
+        if (app.category == AppCategory.GAME) {
+            if (!OverlayController.start(context, app.packageName)) {
+                Toast.makeText(context, "Booster could not start, launching the game anyway", Toast.LENGTH_SHORT).show()
+            } else if (!OverlayController.hasPermission(context)) {
+                Toast.makeText(context, "Overlay permission is off: boosting without the overlay", Toast.LENGTH_SHORT).show()
+            }
+        }
+        context.startActivity(launch)
+    }
+
     if (rootShellOpen) { RootShellScreen(onBack = { rootShellOpen = false }); return }
     if (shizukuOpen) { ShizukuAccessScreen(onBack = { shizukuOpen = false }); return }
+    if (boosterOpen) { BoosterSettingsScreen(onBack = { boosterOpen = false }); return }
     if (!libraryOpen) {
         GameCoreDashboard(
             games = apps.filter { it.category == AppCategory.GAME }.map { it.label },
             activeGame = activeGame?.label,
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
+            onBooster = { boosterOpen = true },
             onLibrary = { libraryOpen = true },
             onOverlay = {
-                if (Settings.canDrawOverlays(context)) {
-                    context.startService(Intent(context, GameOverlayService::class.java))
-                } else {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                when {
+                    GameOverlayService.running -> OverlayController.stop(context)
+                    OverlayController.hasPermission(context) -> OverlayController.start(context)
+                    else -> {
+                        overlayPermissionPending = true
+                        OverlayController.requestPermission(context)
+                    }
                 }
             },
             onLaunch = { selectedName ->
                 val game = apps.firstOrNull { it.category == AppCategory.GAME && it.label == selectedName } ?: activeGame
-                game?.let { context.packageManager.getLaunchIntentForPackage(it.packageName)?.let(context::startActivity) }
-                    ?: run { libraryOpen = true }
-            }
+                if (game != null && context.packageManager.getLaunchIntentForPackage(game.packageName) != null) {
+                    launchApp(game)
+                } else {
+                    libraryOpen = true
+                }
+            },
+            overlayOn = overlayOn,
+            liveStatus = liveStatus
         )
         return
     }
@@ -131,6 +183,7 @@ fun DashboardScreen() {
                 TextButton(onClick = { libraryOpen = false }) { Text("Dashboard") }
                 TextButton(onClick = { rootShellOpen = true }) { Text("Root shell") }
                 TextButton(onClick = { shizukuOpen = true }) { Text("Shizuku") }
+                TextButton(onClick = { boosterOpen = true }) { Text("Booster") }
             }
             Text("Installed launcher apps", style = MaterialTheme.typography.titleLarge)
             Text("Tap an app to launch it. Use Change to assign a category; manual choices override automatic detection.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -146,7 +199,7 @@ fun DashboardScreen() {
             if (visibleApps.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { Text(if (apps.isEmpty()) "No apps scanned yet." else "Nothing in this category.") }
             else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                 items(visibleApps, key = { it.packageName }) { app ->
-                    AppRow(app, onLaunch = { context.packageManager.getLaunchIntentForPackage(app.packageName)?.let(context::startActivity) }, onSetCategory = { category ->
+                    AppRow(app, onLaunch = { launchApp(app) }, onSetCategory = { category ->
                         store.set(app.packageName, category)
                         apps = apps.map { if (it.packageName == app.packageName) it.copy(category = category, isManuallyClassified = true) else it }
                     }, onReset = { store.clear(app.packageName); scanApps() })
@@ -154,6 +207,18 @@ fun DashboardScreen() {
             }
         }
     }
+}
+
+/** PING is a TCP connect time, TEMP the battery sensor. CPU and GPU stay dashes when Android hides them. */
+private fun readLiveStatus(context: Context): Map<String, String> {
+    val telemetry = runCatching { TelemetryReader.read(context) }.getOrNull()
+    val ping = PingProbe.measureMs()
+    return mapOf(
+        "PING" to (ping?.let { "$it ms" } ?: "—"),
+        "TEMP" to (telemetry?.batteryTemperatureC?.let { String.format(Locale.US, "%.1f°", it) } ?: "—"),
+        "CPU" to (telemetry?.cpuUsagePercent?.let { "$it%" } ?: "—"),
+        "GPU" to "—"
+    )
 }
 
 @Composable
