@@ -24,7 +24,7 @@ The session ends when the game has been out of the foreground for 20 seconds, wh
 Not done, on purpose: no CPU or GPU clock writes, no thermal-limit bypass. Overclock and Diablo request Game Mode performance only; the booster report lists the clocks step as skipped.
 
 ### Overlay
-Four layouts (Core, Compact, X Mode, Nostalgia) with battery, battery temperature and RAM readings, volume and brightness sliders, DND and vibration switches, screenshot and screen recording (Android's capture consent applies), counter, stopwatch and a Boost button. It runs as a foreground service so Android keeps it alive over a game; the dashboard OVERLAY button shows and toggles the real state and starts the overlay as soon as the permission is granted.
+Four layouts (Core, Compact, X Mode, Nostalgia; Core's two panels have a hatched chevron edge, tap it to retract a panel to a small edge tab) with battery, battery temperature and RAM readings, volume and brightness sliders, DND and vibration switches, screenshot and screen recording (Android's capture consent applies), counter, stopwatch and a Boost button. It runs as a foreground service so Android keeps it alive over a game; the dashboard OVERLAY button shows and toggles the real state and starts the overlay as soon as the permission is granted.
 
 Not available to a normal app, so shown as a dash: FPS, CPU and GPU usage. The "small popups" switch stores a preference only; the notification listener is not built. Timer is not built.
 

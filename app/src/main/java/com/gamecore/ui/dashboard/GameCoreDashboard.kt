@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -185,26 +187,29 @@ fun GameCoreDashboard(
             Column(Modifier.fillMaxSize().padding(start = u(16), end = u(28), top = u(10), bottom = u(8))) {
                 SectionEyebrow("GAMES", scale.value)
                 Spacer(Modifier.height(u(5)))
-                if (games.isEmpty()) {
-                    Text("No games found", color = GcMuted, fontSize = (11 * scale.value).sp)
-                    Text("Open Library to scan apps", color = GcMuted.copy(alpha = .75f), fontSize = (9 * scale.value).sp)
-                } else {
-                    games.take(3).forEachIndexed { index, name ->
-                        Row(
-                            Modifier.fillMaxWidth().height(u(48)).clip(RoundedCornerShape(u(5)))
-                                .background(if (selectedGame == index) Color.White.copy(alpha = .10f) else Color.Transparent)
-                                .clickable { selectedGame = index },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(Modifier.width(u(3)).fillMaxHeight().background(if (selectedGame == index) GcCrimson else Color.Transparent))
-                            Spacer(Modifier.width(u(9)))
-                            Box(Modifier.size(u(34)).clip(OctagonShape).background(
-                                Brush.linearGradient(if (index == 0) listOf(GcBright, Color(0xFF760D25)) else listOf(Color(0xFF8F1D3C), Color(0xFF260A16)))
-                            ), contentAlignment = Alignment.Center) {
-                                Text(name.take(1).uppercase(), color = Color.White, fontSize = (15 * scale.value).sp, fontWeight = FontWeight.Black)
+                // Every game is listed; the list scrolls inside the panel and LIVE STATUS stays pinned below.
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    if (games.isEmpty()) {
+                        Text("No games found", color = GcMuted, fontSize = (11 * scale.value).sp)
+                        Text("Open Library to scan apps", color = GcMuted.copy(alpha = .75f), fontSize = (9 * scale.value).sp)
+                    } else {
+                        games.forEachIndexed { index, name ->
+                            Row(
+                                Modifier.fillMaxWidth().height(u(48)).clip(RoundedCornerShape(u(5)))
+                                    .background(if (selectedGame == index) Color.White.copy(alpha = .10f) else Color.Transparent)
+                                    .clickable { selectedGame = index },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.width(u(3)).fillMaxHeight().background(if (selectedGame == index) GcCrimson else Color.Transparent))
+                                Spacer(Modifier.width(u(9)))
+                                Box(Modifier.size(u(34)).clip(OctagonShape).background(
+                                    Brush.linearGradient(if (index == 0) listOf(GcBright, Color(0xFF760D25)) else listOf(Color(0xFF8F1D3C), Color(0xFF260A16)))
+                                ), contentAlignment = Alignment.Center) {
+                                    Text(name.take(1).uppercase(), color = Color.White, fontSize = (15 * scale.value).sp, fontWeight = FontWeight.Black)
+                                }
+                                Spacer(Modifier.width(u(9)))
+                                Text(name, color = if (selectedGame == index) Color.White else Color(0xFFCBBFC3), fontSize = (12 * scale.value).sp, fontWeight = if (selectedGame == index) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Spacer(Modifier.width(u(9)))
-                            Text(name, color = if (selectedGame == index) Color.White else Color(0xFFCBBFC3), fontSize = (12 * scale.value).sp, fontWeight = if (selectedGame == index) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

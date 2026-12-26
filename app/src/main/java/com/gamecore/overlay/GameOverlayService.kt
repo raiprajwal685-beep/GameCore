@@ -193,6 +193,10 @@ class GameOverlayService : Service() {
         lp.gravity = grav
         lp.x = x
         lp.y = y
+        // Stay inside the safe area so no part of the overlay ends up under the camera cutout.
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+        }
         if (draggable) view.setOnTouchListener(dragListener(lp))
         val added = runCatching { windows.addView(view, lp) }
         if (added.isSuccess) roots.add(view)
@@ -613,69 +617,61 @@ class GameOverlayService : Service() {
 
     private fun buildCore() {
         if (coreLeftOpen) {
-            val window = LinearLayout(this)
-            window.orientation = LinearLayout.HORIZONTAL
-            window.addView(coreLeftSlab(), LinearLayout.LayoutParams(dp(250), dp(250)))
-            val tabParams = LinearLayout.LayoutParams(dp(20), dp(72))
-            tabParams.gravity = Gravity.CENTER_VERTICAL
-            window.addView(edgeTab(true, "Hide monitor panel") {
-                coreLeftOpen = false
-                render()
-            }, tabParams)
-            addWindow(window, Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
+            addWindow(coreLeftSlab(), Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
         } else {
-            addWindow(edgeTab(true, "Show monitor panel") {
+            addWindow(edgeStub(true, "Show monitor panel") {
                 coreLeftOpen = true
                 render()
             }, Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
         }
 
         if (coreRightOpen) {
-            val window = LinearLayout(this)
-            window.orientation = LinearLayout.HORIZONTAL
-            val tabParams = LinearLayout.LayoutParams(dp(20), dp(72))
-            tabParams.gravity = Gravity.CENTER_VERTICAL
-            window.addView(edgeTab(false, "Hide tools panel") {
-                coreRightOpen = false
-                render()
-            }, tabParams)
-            window.addView(coreRightSlab(), LinearLayout.LayoutParams(dp(260), dp(310)))
-            addWindow(window, Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
+            addWindow(coreRightSlab(), Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
         } else {
-            addWindow(edgeTab(false, "Show tools panel") {
+            addWindow(edgeStub(false, "Show tools panel") {
                 coreRightOpen = true
                 render()
             }, Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
         }
     }
 
-    private fun edgeTab(left: Boolean, description: String, onClick: () -> Unit): View {
-        val points = if (left) {
-            floatArrayOf(0f, 0f, 20f, 14f, 20f, 58f, 0f, 72f)
-        } else {
-            floatArrayOf(20f, 0f, 0f, 14f, 0f, 58f, 20f, 72f)
-        }
-        val tab = View(this)
-        tab.minimumWidth = dp(20)
-        tab.minimumHeight = dp(72)
-        tab.background = PolyDrawable(Pal.CRIMSON_DEEP, Pal.CRIMSON_LIGHT, dpf(1f), points, 20f, 72f)
-        tab.isClickable = true
-        tab.isFocusable = true
-        tab.contentDescription = description
-        tab.setOnClickListener { onClick() }
-        return tab
+    /**
+     * The tab left on the screen edge while a Core panel is retracted. It is a sized frame, never a
+     * bare View: a bare View as a WRAP_CONTENT window root grows to fill the screen.
+     */
+    private fun edgeStub(left: Boolean, description: String, onClick: () -> Unit): View {
+        val stub = fixedFrame(STUB_W, STUB_H)
+        stub.background = ChevronPanelDrawable(
+            left, STUB_W.toFloat(), STUB_H.toFloat(), 14f, 14f, 20f, 0.5f, false, BandGlyph.SHOW, dpf(1f)
+        )
+        stub.isClickable = true
+        stub.isFocusable = true
+        stub.contentDescription = description
+        stub.setOnClickListener { onClick() }
+        return stub
+    }
+
+    /** Transparent touch area over the band's point; tapping it retracts the panel. */
+    private fun bandHandle(description: String, onClick: () -> Unit): View {
+        val handle = View(this)
+        handle.isClickable = true
+        handle.isFocusable = true
+        handle.contentDescription = description
+        handle.setOnClickListener { onClick() }
+        return handle
     }
 
     private fun coreLeftSlab(): View {
-        val slab = fixedFrame(250, 250)
-        slab.background = PolyDrawable(
-            Pal.GLASS,
-            Pal.GLASS_EDGE,
-            dpf(1f),
-            floatArrayOf(0f, 0f, 232f, 0f, 250f, 125f, 232f, 250f, 0f, 250f),
-            250f,
-            250f
+        val slab = fixedFrame(CORE_LEFT_W, CORE_LEFT_H)
+        slab.background = ChevronPanelDrawable(
+            true, CORE_LEFT_W.toFloat(), CORE_LEFT_H.toFloat(),
+            34f, 36f, 26f, 0.34f, true, BandGlyph.HIDE, dpf(1f)
         )
+        val apex = (CORE_LEFT_H * 0.34f).toInt()
+        slab.put(bandHandle("Hide monitor panel") {
+            coreLeftOpen = false
+            render()
+        }, CORE_LEFT_W - 52, apex - 48, 52, 96)
         slab.put(tv("MONITOR", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 18, 12, 90, 16)
         slab.put(switchButton(32), 160, 6, 32, 32)
         slab.put(closeButton(32), 196, 6, 32, 32)
@@ -703,25 +699,29 @@ class GameOverlayService : Service() {
     }
 
     private fun coreRightSlab(): View {
-        val slab = fixedFrame(260, 310)
-        slab.background = PolyDrawable(
-            Pal.GLASS,
-            Pal.GLASS_EDGE,
-            dpf(1f),
-            floatArrayOf(18f, 0f, 260f, 0f, 260f, 310f, 18f, 310f, 0f, 155f),
-            260f,
-            310f
+        val slab = fixedFrame(CORE_RIGHT_W, CORE_RIGHT_H)
+        slab.background = ChevronPanelDrawable(
+            false, CORE_RIGHT_W.toFloat(), CORE_RIGHT_H.toFloat(),
+            34f, 36f, 26f, 0.34f, true, BandGlyph.HIDE, dpf(1f)
         )
-        slab.put(tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 32, 12, 100, 16)
+        val apex = (CORE_RIGHT_H * 0.34f).toInt()
+        slab.put(bandHandle("Hide tools panel") {
+            coreRightOpen = false
+            render()
+        }, 0, apex - 48, 52, 96)
+
+        // Content sits to the right of the band, so everything is shifted by this much.
+        val ox = 40
+        slab.put(tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 32 + ox, 12, 100, 16)
         Tool.entries.forEachIndexed { index, tool ->
-            slab.put(toolButton(tool), 46 + (index % 3) * 68, 36 + (index / 3) * 52, 44, 44)
+            slab.put(toolButton(tool), 46 + ox + (index % 3) * 68, 36 + (index / 3) * 52, 44, 44)
         }
-        slab.put(tv("QUICK CONTROLS", 10f, Pal.MUTED, true, 0.14f), 32, 142, 200, 14)
+        slab.put(tv("QUICK CONTROLS", 10f, Pal.MUTED, true, 0.14f), 32 + ox, 142, 200, 14)
         Toggle.entries.forEachIndexed { index, toggle ->
-            slab.put(circleToggle(toggle), 46 + index * 68, 160, 44, 44)
+            slab.put(circleToggle(toggle), 46 + ox + index * 68, 160, 44, 44)
         }
-        slab.put(levelRow(Level.VOLUME), 28, 214, 222, 44)
-        slab.put(levelRow(Level.BRIGHTNESS), 28, 258, 222, 44)
+        slab.put(levelRow(Level.VOLUME), 28 + ox, 214, 222, 44)
+        slab.put(levelRow(Level.BRIGHTNESS), 28 + ox, 258, 222, 44)
         return slab
     }
 
@@ -1013,6 +1013,12 @@ class GameOverlayService : Service() {
             private set
 
         private const val KEY_OVERLAY = "selected_overlay"
+        private const val CORE_LEFT_W = 292
+        private const val CORE_LEFT_H = 250
+        private const val CORE_RIGHT_W = 300
+        private const val CORE_RIGHT_H = 310
+        private const val STUB_W = 34
+        private const val STUB_H = 120
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
         private const val NEVER_STARTED_MS = 60_000L

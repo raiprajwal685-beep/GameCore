@@ -5,11 +5,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -115,6 +117,174 @@ internal class PolyDrawable(
     override fun setColorFilter(colorFilter: ColorFilter?) {
         fillPaint.colorFilter = colorFilter
         linePaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/** Which arrow the chevron panel shows on its band. */
+internal enum class BandGlyph { NONE, HIDE, SHOW }
+
+/**
+ * Core side panel: dark glass body whose inner edge is a chevron carrying a hatched crimson band,
+ * the look of the game-space panels this overlay follows. With [fill] false only the band is drawn,
+ * which is the small tab left on the screen edge while a panel is retracted.
+ *
+ * Geometry is written for a panel on the left (inner edge on the right) in reference dp
+ * ([refW] x [refH]) and mirrored for [innerOnRight] false. [topInset] and [bottomInset] pull the
+ * chevron back from the frame edge at the top and bottom, [thickness] is the band width and
+ * [apexRatio] where the point sits along the height.
+ */
+internal class ChevronPanelDrawable(
+    private val innerOnRight: Boolean,
+    private val refW: Float,
+    private val refH: Float,
+    private val topInset: Float,
+    private val bottomInset: Float,
+    private val thickness: Float,
+    private val apexRatio: Float,
+    private val fill: Boolean,
+    private val glyph: BandGlyph,
+    private val strokePx: Float
+) : Drawable() {
+    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Pal.GLASS
+    }
+    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Pal.GLASS_EDGE
+        strokeWidth = strokePx
+        strokeJoin = Paint.Join.MITER
+    }
+    private val softPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(34, 255, 255, 255)
+    }
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val hatchPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = Color.argb(238, 12, 6, 9)
+    }
+    private val bandEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(235, 255, 150, 165)
+        strokeWidth = strokePx
+        strokeJoin = Paint.Join.MITER
+    }
+    private val glyphShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(230, 12, 6, 9)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = strokePx * 4.2f
+    }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = strokePx * 2f
+    }
+
+    private val body = Path()
+    private val band = Path()
+    private val soft = Path()
+    private val arrow = Path()
+    private var hatchPeriod = 1f
+    private var hatchGap = 1f
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        val sx = bounds.width() / refW
+        val sy = bounds.height() / refH
+        val unit = sy
+        fun px(x: Float): Float = bounds.left + (if (innerOnRight) x else refW - x) * sx
+        fun py(y: Float): Float = bounds.top + y * sy
+
+        val apexY = refH * apexRatio
+        val topX = refW - topInset
+        val bottomX = refW - bottomInset
+        val strip = 6f
+
+        body.reset()
+        body.moveTo(px(0f), py(0f))
+        body.lineTo(px(topX), py(0f))
+        body.lineTo(px(refW), py(apexY))
+        body.lineTo(px(bottomX), py(refH))
+        body.lineTo(px(0f), py(refH))
+        body.close()
+
+        band.reset()
+        band.moveTo(px(topX), py(0f))
+        band.lineTo(px(refW), py(apexY))
+        band.lineTo(px(bottomX), py(refH))
+        band.lineTo(px(bottomX - thickness), py(refH))
+        band.lineTo(px(refW - thickness), py(apexY))
+        band.lineTo(px(topX - thickness), py(0f))
+        band.close()
+
+        soft.reset()
+        soft.moveTo(px(topX - thickness), py(0f))
+        soft.lineTo(px(refW - thickness), py(apexY))
+        soft.lineTo(px(bottomX - thickness), py(refH))
+        soft.lineTo(px(bottomX - thickness - strip), py(refH))
+        soft.lineTo(px(refW - thickness - strip), py(apexY))
+        soft.lineTo(px(topX - thickness - strip), py(0f))
+        soft.close()
+
+        arrow.reset()
+        val cx = refW - thickness / 2f
+        val reach = if (glyph == BandGlyph.HIDE) -3f else 3f
+        arrow.moveTo(px(cx - reach), py(apexY - 8f))
+        arrow.lineTo(px(cx + reach), py(apexY))
+        arrow.lineTo(px(cx - reach), py(apexY + 8f))
+
+        bandPaint.shader = LinearGradient(
+            0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
+            Color.rgb(255, 138, 156), Color.rgb(222, 24, 62), Shader.TileMode.CLAMP
+        )
+        hatchPeriod = 9f * unit
+        hatchGap = 3.2f * unit
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (fill) {
+            canvas.drawPath(body, bodyPaint)
+            canvas.drawPath(body, edgePaint)
+            canvas.drawPath(soft, softPaint)
+        }
+        canvas.drawPath(band, bandPaint)
+
+        // Dark bars across the band give the hatched look.
+        canvas.save()
+        canvas.clipPath(band)
+        var y = b.top + hatchPeriod * 0.5f
+        while (y < b.bottom) {
+            canvas.drawRect(b.left.toFloat(), y, b.right.toFloat(), y + hatchGap, hatchPaint)
+            y += hatchPeriod
+        }
+        canvas.restore()
+
+        canvas.drawPath(band, bandEdgePaint)
+        if (glyph != BandGlyph.NONE) {
+            canvas.drawPath(arrow, glyphShadow)
+            canvas.drawPath(arrow, glyphPaint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        bodyPaint.alpha = alpha
+        bandPaint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        bodyPaint.colorFilter = colorFilter
+        bandPaint.colorFilter = colorFilter
         invalidateSelf()
     }
 
