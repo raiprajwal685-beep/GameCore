@@ -33,7 +33,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.GameMode
 
 private val GcBg = Color(0xFF060508)
@@ -85,6 +84,8 @@ private fun gameModeFor(id: String): GameMode = when (id) {
  *
  * [liveStatus] maps PING / TEMP / CPU / GPU to display text; anything missing shows a dash so an
  * unavailable reading is never invented. [overlayOn] is the real state of the overlay service.
+ * [currentMode] and [onModeChange] are controlled by the caller so the dashboard and the in-game
+ * overlay always show the same saved mode.
  */
 @Composable
 fun GameCoreDashboard(
@@ -97,13 +98,13 @@ fun GameCoreDashboard(
     onLaunch: (String?) -> Unit,
     onBooster: () -> Unit = {},
     overlayOn: Boolean = false,
-    liveStatus: Map<String, String> = emptyMap()
+    liveStatus: Map<String, String> = emptyMap(),
+    currentMode: GameMode = GameMode.STANDARD,
+    onModeChange: (GameMode) -> Unit = {}
 ) {
-    val appContext = LocalContext.current
-    // The picked mode is saved, so the overlay and the booster read the same choice.
-    val settings = remember { GameCoreSettings(appContext) }
     var selectedGame by remember(games) { mutableIntStateOf(0) }
-    var selectedModeId by remember { mutableStateOf(settings.load().selectedMode.dashboardId()) }
+    // The caller owns the mode (it is saved, and the in-game overlay can change it too).
+    val selectedModeId = currentMode.dashboardId()
     var modePanelOpen by remember { mutableStateOf(false) }
     val selectedMode = dashboardModes.first { it.id == selectedModeId }
     val selectedGameName = games.getOrNull(selectedGame) ?: activeGame ?: "NO GAME SELECTED"
@@ -341,9 +342,8 @@ fun GameCoreDashboard(
                                         .background(if (selected) Brush.linearGradient(listOf(Color(0xA8FF4D63), Color(0xB5220A14))) else Brush.linearGradient(listOf(Color(0x442A2024), Color(0x88200D14))))
                                         .border(1.dp, if (selected) GcBright else Color.White.copy(alpha = .18f), CutCornerShapeSmall)
                                         .clickable {
-                                            selectedModeId = mode.id
                                             modePanelOpen = false
-                                            settings.save(settings.load().copy(selectedMode = gameModeFor(mode.id)))
+                                            onModeChange(gameModeFor(mode.id))
                                         }
                                         .padding(u(5)),
                                     horizontalAlignment = Alignment.CenterHorizontally,

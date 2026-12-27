@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.gamecore.booster.PingProbe
 import com.gamecore.overlay.GameOverlayService
+import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.OverlayController
 import com.gamecore.runtime.TelemetryReader
 import com.gamecore.data.local.ManualClassificationStore
@@ -67,6 +68,8 @@ fun DashboardScreen() {
     var overlayOn by remember { mutableStateOf(GameOverlayService.running) }
     var overlayPermissionPending by remember { mutableStateOf(false) }
     var liveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val gameSettings = remember { GameCoreSettings(context) }
+    var savedMode by remember { mutableStateOf(gameSettings.load().selectedMode) }
 
     fun scanApps() {
         scope.launch {
@@ -103,6 +106,8 @@ fun DashboardScreen() {
         }
         while (true) {
             overlayOn = GameOverlayService.running
+            // The in-game overlay can change the mode too; follow the saved value.
+            savedMode = gameSettings.load().selectedMode
             delay(1_000L)
         }
     }
@@ -148,6 +153,11 @@ fun DashboardScreen() {
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
             onBooster = { boosterOpen = true },
+            currentMode = savedMode,
+            onModeChange = { picked ->
+                savedMode = picked
+                gameSettings.save(gameSettings.load().copy(selectedMode = picked))
+            },
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {

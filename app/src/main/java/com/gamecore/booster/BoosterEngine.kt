@@ -66,15 +66,7 @@ class BoosterEngine(context: Context) {
         steps.add(doNotDisturbStep(options, state))
         steps.add(if (options.trimMemory) memoryStep() else BoostStep(MEMORY, StepStatus.SKIPPED, "off in booster options"))
         steps.add(gameModeStep(options, mode, gamePackage, state))
-        if (mode == GameMode.OVERCLOCK || mode == GameMode.DIABLO) {
-            steps.add(
-                BoostStep(
-                    CLOCKS,
-                    StepStatus.SKIPPED,
-                    "GameCore requests Game Mode performance only; it does not write CPU or GPU clock nodes"
-                )
-            )
-        }
+        if (mode == GameMode.OVERCLOCK || mode == GameMode.DIABLO) steps.add(clocksNote())
         val report = BoostReport(gamePackage, mode, steps)
         state.putBoolean(ACTIVE, true)
             .putString(PACKAGE, gamePackage)
@@ -96,6 +88,43 @@ class BoosterEngine(context: Context) {
             "Applied\n$started\n\nRestored\n$restored"
         }
     }
+
+    /**
+     * Applies a different performance mode to the session that is running right now, from the
+     * overlay. Only the Game Mode step is redone (the memory trim and Do Not Disturb are one-off
+     * session actions). The restore bookkeeping stays correct: Standard hands the game back to the
+     * system default and clears the pending reset, any other mode records it so [stop] undoes it.
+     *
+     * Returns null when no session is running, so the caller only saves the mode for the next
+     * launch. Blocking. Call from a worker thread.
+     */
+    @Synchronized
+    fun changeMode(mode: GameMode): BoostReport? {
+        val pkg = activePackage() ?: return null
+        val options = options()
+        val state = prefs.edit()
+        val steps = ArrayList<BoostStep>()
+        if (mode == GameMode.STANDARD && options.gameMode) {
+            if (prefs.getBoolean(GM_SET, false)) {
+                val step = restoreGameMode(pkg)
+                steps.add(step)
+                if (step.status == StepStatus.APPLIED) state.remove(GM_SET)
+            } else {
+                steps.add(BoostStep(GAME_MODE, StepStatus.SKIPPED, "Standard keeps the system default"))
+            }
+        } else {
+            steps.add(gameModeStep(options, mode, pkg, state))
+        }
+        if (mode == GameMode.OVERCLOCK || mode == GameMode.DIABLO) steps.add(clocksNote())
+        state.apply()
+        return BoostReport(pkg, mode, steps)
+    }
+
+    private fun clocksNote() = BoostStep(
+        CLOCKS,
+        StepStatus.SKIPPED,
+        "GameCore requests Game Mode performance only; it does not write CPU or GPU clock nodes"
+    )
 
     /** One-off memory trim, used by the overlay Boost button. Blocking: worker thread only. */
     fun boostNow(): BoostReport = BoostReport(activePackage(), null, listOf(memoryStep()))

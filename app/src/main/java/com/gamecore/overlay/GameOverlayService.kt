@@ -38,6 +38,7 @@ import com.gamecore.booster.BoosterEngine
 import com.gamecore.capture.CaptureActivity
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.runtime.GameCoreSettings
+import com.gamecore.runtime.GameMode
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -221,6 +222,7 @@ class GameOverlayService : Service() {
         for (view in roots) runCatching { windows.removeView(view) }
         roots.clear()
         refreshers.clear()
+        picker = null
     }
 
     private fun addWindow(
@@ -231,10 +233,16 @@ class GameOverlayService : Service() {
         draggable: Boolean,
         fullHeight: Boolean = false,
         intoCutout: Boolean = false,
+        watchOutside: Boolean = false,
         touch: ((WindowManager.LayoutParams) -> View.OnTouchListener)? = null
     ) {
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         if (fullHeight) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (watchOutside) {
+            // Touches outside still reach the game; the window is only told that one happened.
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (fullHeight) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT,
@@ -438,6 +446,120 @@ class GameOverlayService : Service() {
             val step = runCatching { booster.boostNow().steps.firstOrNull() }.getOrNull()
             handler.post { toast(step?.detail ?: "Boost failed", long = true) }
         }
+    }
+
+    // Performance mode ------------------------------------------------------------------------
+
+    private var picker: View? = null
+
+    /**
+     * Saves the mode (the dashboard shows the same one) and, if a game session is running, applies
+     * it to that game now. The toast says what Android really did, not what was asked for.
+     */
+    private fun applyMode(mode: GameMode) {
+        val settings = GameCoreSettings(this)
+        settings.save(settings.load().copy(selectedMode = mode))
+        for (refresh in refreshers.toList()) runCatching { refresh() }
+        worker.execute {
+            val report = runCatching { booster.changeMode(mode) }.getOrNull()
+            handler.post {
+                val step = report?.steps?.firstOrNull()
+                toast(
+                    when {
+                        report == null -> "${mode.label} saved. It applies when you launch a game from GameCore."
+                        step == null -> "${mode.label} selected"
+                        else -> "${mode.label}: ${step.name} ${step.status.name.lowercase()}, ${step.detail}"
+                    },
+                    long = true
+                )
+            }
+        }
+    }
+
+    /** Plain statement of what each mode asks Android for. Overclock and Diablo do not touch clocks. */
+    private fun modeNote(mode: GameMode): String = when (mode) {
+        GameMode.OVERCLOCK -> "Game Mode performance. Clocks are not changed."
+        GameMode.DIABLO -> "Same Game Mode performance request as Overclock."
+        GameMode.PERFORMANCE -> "Game Mode performance for the running game."
+        GameMode.STANDARD -> "System default for the game."
+        GameMode.POWER_SAVER -> "Game Mode battery saving."
+        GameMode.ULTRA_POWER_SAVER -> "Same battery request as Power Saver."
+    }
+
+    private fun dismissPicker() {
+        val view = picker ?: return
+        picker = null
+        runCatching { windows.removeView(view) }
+        roots.remove(view)
+    }
+
+    /** Small centred list of the six modes. Tapping a row applies it, tapping outside closes it. */
+    private fun showModePicker() {
+        if (picker != null) {
+            dismissPicker()
+            return
+        }
+        val current = GameCoreSettings(this).load().selectedMode
+        val modes = GameMode.entries
+        val rowH = 42
+        val w = 300
+        val h = 40 + modes.size * rowH + 8
+        val card = fixedFrame(w, h)
+        card.background = PolyDrawable(
+            Pal.GLASS, Pal.GLASS_EDGE, dpf(1f), cutPoints(w.toFloat(), h.toFloat(), 14f, 0f, 14f, 0f), w.toFloat(), h.toFloat()
+        )
+        card.put(tv("PERFORMANCE MODE", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 12, 220, 16)
+        modes.forEachIndexed { index, mode ->
+            card.put(modeRow(mode, mode == current, w - 16, rowH - 4), 8, 36 + index * rowH, w - 16, rowH - 4)
+        }
+        picker = card
+        addWindow(
+            card, Gravity.CENTER, 0, 0, false, watchOutside = true,
+            touch = { _ ->
+                View.OnTouchListener { _, event ->
+                    if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                        dismissPicker()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        )
+    }
+
+    private fun modeRow(mode: GameMode, selected: Boolean, w: Int, h: Int): View {
+        val row = fixedFrame(w, h)
+        row.background = PolyDrawable(
+            if (selected) Color.argb(46, 255, 50, 80) else Color.argb(14, 255, 255, 255),
+            if (selected) Color.argb(190, 255, 77, 99) else Color.TRANSPARENT,
+            dpf(1f),
+            cutPoints(w.toFloat(), h.toFloat(), 8f, 0f, 8f, 0f),
+            w.toFloat(),
+            h.toFloat()
+        )
+        row.put(tv(mode.label.uppercase(), 11.5f, if (selected) Color.WHITE else Pal.TEXT, true, 0.06f), 12, 4, w - 48, 16)
+        row.put(tv(modeNote(mode), 9.5f, Pal.MUTED), 12, 21, w - 40, 14)
+        if (selected) row.put(tv("\u2713", 14f, Pal.CRIMSON_LIGHT, true, 0f, Gravity.CENTER), w - 30, 4, 22, h - 8)
+        row.contentDescription = mode.label + (if (selected) ", selected" else "")
+        row.isClickable = true
+        row.isFocusable = true
+        row.setOnClickListener {
+            dismissPicker()
+            applyMode(mode)
+        }
+        return row
+    }
+
+    /** The mode chip: shows the saved mode (kept current by the ticker) and opens the picker. */
+    private fun modeChip(w: Int, h: Int, sp: Float): TextView {
+        val view = chip(modeLabel(), w, h, sp)
+        view.isClickable = true
+        view.isFocusable = true
+        view.contentDescription = "Performance mode, tap to change"
+        view.setOnClickListener { showModePicker() }
+        live { view.text = modeLabel() + " \u25BE" }
+        return view
     }
 
     /** Ends the session when the game has been out of the foreground for a while. */
@@ -832,7 +954,7 @@ class GameOverlayService : Service() {
         slab.put(tv(DASH, 26f, Color.WHITE, true), 172, 46, 56, 32)
         slab.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 172, 78, 56, 14)
         slab.put(tv("FRAME $DASH", 10f, Pal.MUTED), 172, 94, 56, 14)
-        slab.put(chip(modeLabel(), 150, 22, 9.5f), 20, 118, 150, 22)
+        slab.put(modeChip(150, 22, 9.5f), 20, 118, 150, 22)
 
         slab.put(tv("RAM", 11f, Pal.CRIMSON_LIGHT, true, 0.1f), 20, 150, 40, 14)
         val ramValue = tv(DASH, 12f, Color.WHITE, true, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
@@ -921,7 +1043,7 @@ class GameOverlayService : Service() {
     private fun compactMonitor(c: FrameLayout) {
         c.put(tv(DASH, 30f, Color.WHITE, true), 0, 0, 52, 40)
         c.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 50, 14, 40, 16)
-        c.put(chip(modeLabel(), 116, 22, 9f), 100, 2, 116, 22)
+        c.put(modeChip(116, 22, 9f), 100, 2, 116, 22)
         c.put(tv("FRAME $DASH ms", 10f, Pal.MUTED, false, 0f, Gravity.END or Gravity.CENTER_VERTICAL), 100, 28, 116, 14)
 
         listOf("CPU", "GPU", "RAM").forEachIndexed { index, name ->
@@ -1015,7 +1137,13 @@ class GameOverlayService : Service() {
         hub.isClickable = true
         hub.isFocusable = true
         hub.contentDescription = if (drawerExpanded) "Hide switches and sliders" else "Show switches and sliders"
-        hub.addView(tv(modeLabel(), 10.5f, Color.rgb(255, 208, 213), true, 0.08f, Gravity.CENTER), LinearLayout.LayoutParams(0, WRAP, 1f))
+        val hubLabel = tv(modeLabel(), 10.5f, Color.rgb(255, 208, 213), true, 0.08f, Gravity.CENTER)
+        hubLabel.isClickable = true
+        hubLabel.isFocusable = true
+        hubLabel.contentDescription = "Performance mode, tap to change"
+        hubLabel.setOnClickListener { showModePicker() }
+        live { hubLabel.text = modeLabel() + " \u25BE" }
+        hub.addView(hubLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
         val chevron = IconView(this, OverlayIcons.CHEVRON, Pal.CRIMSON_LIGHT)
         chevron.rotation = if (drawerExpanded) 180f else 0f
         val chevronParams = LinearLayout.LayoutParams(dp(14), dp(14))
@@ -1121,7 +1249,7 @@ class GameOverlayService : Service() {
         bar.put(closeButton(36), 458, 48, 36, 36)
 
         bar.put(FpsDial(this), 230, 4, 240, 94)
-        bar.put(chip(modeLabel(), 150, 20, 9.5f), 275, 102, 150, 20)
+        bar.put(modeChip(150, 20, 9.5f), 275, 102, 150, 20)
         bar.put(accentBar(), 44, 125, 106, 3)
         bar.put(accentBar(), 550, 125, 106, 3)
 
