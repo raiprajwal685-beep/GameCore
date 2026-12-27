@@ -6,10 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -21,9 +23,11 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -37,6 +41,7 @@ import com.gamecore.runtime.GameCoreSettings
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -46,7 +51,9 @@ import kotlin.math.roundToInt
  * owns the booster session: started with [EXTRA_GAME_PACKAGE] it applies the booster, watches for
  * the game closing, and restores everything it changed when the session ends or the service dies.
  *
- * Every layout uses a WRAP_CONTENT window, so transparent areas stay touchable for the game.
+ * Every layout uses a WRAP_CONTENT window (the Core side panels are full height), so transparent
+ * areas stay touchable for the game. Collapsing any layout leaves one slim, draggable trigger.
+ * Window roots must always be sized ViewGroups: a bare View root grows to fill the screen.
  * Telemetry that Android does not expose to a normal app (FPS, CPU, GPU) shows a dash instead
  * of an invented number.
  */
@@ -60,8 +67,6 @@ class GameOverlayService : Service() {
 
     private var compactTab = CompactTab.MONITOR
     private var drawerExpanded = false
-    private var coreLeftOpen = true
-    private var coreRightOpen = true
     private var counter = 0
     private var stopwatchStart = 0L
 
@@ -110,6 +115,29 @@ class GameOverlayService : Service() {
     }
 
     private val prefs by lazy { getSharedPreferences("gamecore_overlay", MODE_PRIVATE) }
+
+    /** One flag for every layout: open shows the layout, closed shows only the slim trigger. */
+    private var panelsOpen: Boolean
+        get() = prefs.getBoolean(KEY_OPEN, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_OPEN, value).apply()
+        }
+
+    private fun collapse() {
+        panelsOpen = false
+        render()
+    }
+
+    private fun expand() {
+        panelsOpen = true
+        render()
+    }
+
+    /** Full-height side panels need a wide screen, so portrait shows the Compact card instead. */
+    private fun activeLayout(): Overlay {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return if (overlay == Overlay.CORE && !landscape) Overlay.COMPACT else overlay
+    }
     private var overlay: Overlay
         get() = runCatching { Overlay.valueOf(prefs.getString(KEY_OVERLAY, Overlay.CORE.name) ?: Overlay.CORE.name) }
             .getOrDefault(Overlay.CORE)
@@ -143,7 +171,11 @@ class GameOverlayService : Service() {
         }
 
         val requested = intent?.getStringExtra(EXTRA_GAME_PACKAGE)
-        if (requested != null && !ending) beginSession(requested)
+        if (requested != null && !ending) {
+            beginSession(requested)
+            // A game is starting: keep the panels out of its way and leave just the trigger.
+            panelsOpen = false
+        }
 
         if (Settings.canDrawOverlays(this)) {
             render()
@@ -162,13 +194,22 @@ class GameOverlayService : Service() {
     private fun render() {
         clearWindows()
         snap = controls.snapshot()
-        when (overlay) {
-            Overlay.CORE -> buildCore()
-            Overlay.COMPACT -> addWindow(buildCompact(), Gravity.TOP or Gravity.START, dp(36), dp(28), true)
-            Overlay.X_MODE -> addWindow(buildXMode(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, false)
-            Overlay.NOSTALGIA -> addWindow(buildNostalgia(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 0, false)
+        if (!panelsOpen) {
+            addTrigger()
+        } else {
+            when (activeLayout()) {
+                Overlay.CORE -> buildCore()
+                Overlay.COMPACT -> addWindow(buildCompact(), Gravity.TOP or Gravity.START, dp(36), dp(28), true)
+                Overlay.X_MODE -> addWindow(buildXMode(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, false)
+                Overlay.NOSTALGIA -> addWindow(buildNostalgia(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 0, false)
+            }
         }
         startTicker()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (roots.isNotEmpty() && !ending && !destroyed) render()
     }
 
     private fun startTicker() {
@@ -182,24 +223,104 @@ class GameOverlayService : Service() {
         refreshers.clear()
     }
 
-    private fun addWindow(view: View, grav: Int, x: Int, y: Int, draggable: Boolean) {
+    private fun addWindow(
+        view: View,
+        grav: Int,
+        x: Int,
+        y: Int,
+        draggable: Boolean,
+        fullHeight: Boolean = false,
+        intoCutout: Boolean = false,
+        touch: ((WindowManager.LayoutParams) -> View.OnTouchListener)? = null
+    ) {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (fullHeight) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (fullHeight) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            flags,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = grav
         lp.x = x
         lp.y = y
-        // Stay inside the safe area so no part of the overlay ends up under the camera cutout.
+        // Most windows stay inside the safe area; the Core side panels are drawn into the camera
+        // cutout (their controls are inset by the cutout depth).
         if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            lp.layoutInDisplayCutoutMode = if (intoCutout) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+            }
         }
-        if (draggable) view.setOnTouchListener(dragListener(lp))
+        if (touch != null) view.setOnTouchListener(touch(lp)) else if (draggable) view.setOnTouchListener(dragListener(lp))
         val added = runCatching { windows.addView(view, lp) }
         if (added.isSuccess) roots.add(view)
+    }
+
+    // The slim trigger -------------------------------------------------------------------------
+
+    private fun addTrigger() {
+        val drawable = TriggerDrawable(dpf(1f))
+        val view = fixedFrame(TRIGGER_W, TRIGGER_H)
+        view.background = drawable
+        view.contentDescription = "Open the GameCore overlay"
+        val metrics = resources.displayMetrics
+        val w = dp(TRIGGER_W)
+        val h = dp(TRIGGER_H)
+        val maxX = (metrics.widthPixels - w).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - h).coerceAtLeast(0)
+        val savedX = prefs.getInt(KEY_TRIGGER_X, -1)
+        val savedY = prefs.getInt(KEY_TRIGGER_Y, -1)
+        val x = if (savedX >= 0) savedX.coerceIn(0, maxX) else 0
+        val y = if (savedY >= 0) savedY.coerceIn(0, maxY) else maxY / 2
+        drawable.pointsRight = x + w / 2 < metrics.widthPixels / 2
+        addWindow(view, Gravity.TOP or Gravity.START, x, y, false, touch = { lp -> triggerTouch(lp, drawable) })
+    }
+
+    /** A tap opens the overlay, a drag moves the trigger anywhere and remembers the spot. */
+    private fun triggerTouch(lp: WindowManager.LayoutParams, drawable: TriggerDrawable): View.OnTouchListener {
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        return View.OnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = lp.x
+                    startY = lp.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (moved || abs(dx) > slop || abs(dy) > slop) {
+                        moved = true
+                        val metrics = resources.displayMetrics
+                        lp.x = (startX + dx.toInt()).coerceIn(0, (metrics.widthPixels - view.width).coerceAtLeast(0))
+                        lp.y = (startY + dy.toInt()).coerceIn(0, (metrics.heightPixels - view.height).coerceAtLeast(0))
+                        runCatching { windows.updateViewLayout(view, lp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        prefs.edit().putInt(KEY_TRIGGER_X, lp.x).putInt(KEY_TRIGGER_Y, lp.y).apply()
+                        drawable.pointsRight = lp.x + view.width / 2 < resources.displayMetrics.widthPixels / 2
+                    } else {
+                        handler.post { expand() }
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
     }
 
     private fun dragListener(lp: WindowManager.LayoutParams): View.OnTouchListener {
@@ -496,16 +617,18 @@ class GameOverlayService : Service() {
     }
 
     private fun switchButton(size: Int): CircleIconButton {
-        val button = CircleIconButton(
-            this,
-            OverlayIcons.SWITCH,
-            "Switch overlay layout, next is ${overlay.next().label}",
-            size
-        )
+        val next = activeLayout().next()
+        val button = CircleIconButton(this, OverlayIcons.SWITCH, "Switch overlay layout, next is ${next.label}", size)
         button.setOnClickListener {
-            overlay = overlay.next()
+            overlay = next
             render()
         }
+        return button
+    }
+
+    private fun collapseButton(size: Int): CircleIconButton {
+        val button = CircleIconButton(this, OverlayIcons.COLLAPSE, "Collapse the overlay to the trigger", size)
+        button.setOnClickListener { collapse() }
         return button
     }
 
@@ -616,42 +739,79 @@ class GameOverlayService : Service() {
     // Core: two panels pulled in from the screen edges ------------------------------------------
 
     private fun buildCore() {
-        if (coreLeftOpen) {
-            addWindow(coreLeftSlab(), Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
-        } else {
-            addWindow(edgeStub(true, "Show monitor panel") {
-                coreLeftOpen = true
-                render()
-            }, Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
-        }
+        addWindow(corePanel(true), Gravity.START or Gravity.TOP, 0, 0, false, fullHeight = true, intoCutout = true)
+        addWindow(corePanel(false), Gravity.END or Gravity.TOP, 0, 0, false, fullHeight = true, intoCutout = true)
+    }
 
-        if (coreRightOpen) {
-            addWindow(coreRightSlab(), Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
-        } else {
-            addWindow(edgeStub(false, "Show tools panel") {
-                coreRightOpen = true
-                render()
-            }, Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
+    /** Camera cutout depth on the left and right screen edges in px, when Android reports it. */
+    private fun cutoutSides(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val display = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
+            val cutout = display?.cutout
+            if (cutout != null) return cutout.safeInsetLeft to cutout.safeInsetRight
         }
+        return 0 to 0
     }
 
     /**
-     * The tab left on the screen edge while a Core panel is retracted. It is a sized frame, never a
-     * bare View: a bare View as a WRAP_CONTENT window root grows to fill the screen.
+     * One full-height side panel. The body is drawn right to the screen edge, under the camera
+     * cutout if there is one, and the controls are pushed in by the cutout depth so none of them
+     * sits behind the camera.
      */
-    private fun edgeStub(left: Boolean, description: String, onClick: () -> Unit): View {
-        val stub = fixedFrame(STUB_W, STUB_H)
-        stub.background = ChevronPanelDrawable(
-            left, STUB_W.toFloat(), STUB_H.toFloat(), 14f, 14f, 20f, 0.5f, false, BandGlyph.SHOW, dpf(1f)
+    private fun corePanel(left: Boolean): View {
+        val designW = CORE_PANEL_W
+        val root = fixedFrame(designW, 0)
+        val chevron = ChevronPanelDrawable(
+            left, designW.toFloat(), CORE_TOP_INSET, CORE_BOTTOM_INSET, CORE_BAND, CORE_APEX, BandGlyph.HIDE, dpf(1f)
         )
-        stub.isClickable = true
-        stub.isFocusable = true
-        stub.contentDescription = description
-        stub.setOnClickListener { onClick() }
-        return stub
+        root.background = chevron
+
+        val content = if (left) coreLeftContent() else coreRightContent()
+        // The band leans away from the screen edge near the top and bottom, so the controls sit
+        // a little above centre where the panel is widest.
+        val baseMargin = dp(if (left) 8 else 70)
+        val screenH = resources.displayMetrics.heightPixels
+        val contentParams = FrameLayout.LayoutParams(
+            content.minimumWidth, content.minimumHeight, Gravity.TOP or Gravity.START
+        )
+        contentParams.marginStart = baseMargin
+        contentParams.topMargin = (screenH * (if (left) 0.13f else 0.09f)).toInt()
+            .coerceAtMost((screenH - content.minimumHeight - dp(8)).coerceAtLeast(0))
+        root.addView(content, contentParams)
+
+        // Tap the band to retract both panels into the trigger.
+        val handle = bandHandle(if (left) "Hide monitor panel" else "Hide tools panel") { collapse() }
+        root.addView(
+            handle,
+            FrameLayout.LayoutParams(dp(46), dp(96), (if (left) Gravity.END else Gravity.START) or Gravity.TOP)
+        )
+        root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            handle.translationY = (bottom - top) * CORE_APEX - dp(48)
+        }
+
+        var inset = 0
+        fun applyInset(px: Int) {
+            if (px <= inset) return
+            inset = px
+            chevron.outerExtraPx = px
+            root.minimumWidth = dp(designW) + px
+            if (left) contentParams.marginStart = baseMargin + px
+            content.layoutParams = contentParams
+            root.requestLayout()
+        }
+        val sides = cutoutSides()
+        applyInset(if (left) sides.first else sides.second)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= 28) {
+                val cut = insets.displayCutout
+                applyInset(if (left) (cut?.safeInsetLeft ?: 0) else (cut?.safeInsetRight ?: 0))
+            }
+            insets
+        }
+        return root
     }
 
-    /** Transparent touch area over the band's point; tapping it retracts the panel. */
+    /** Transparent touch area over the band's point. */
     private fun bandHandle(description: String, onClick: () -> Unit): View {
         val handle = View(this)
         handle.isClickable = true
@@ -661,17 +821,8 @@ class GameOverlayService : Service() {
         return handle
     }
 
-    private fun coreLeftSlab(): View {
-        val slab = fixedFrame(CORE_LEFT_W, CORE_LEFT_H)
-        slab.background = ChevronPanelDrawable(
-            true, CORE_LEFT_W.toFloat(), CORE_LEFT_H.toFloat(),
-            34f, 36f, 26f, 0.34f, true, BandGlyph.HIDE, dpf(1f)
-        )
-        val apex = (CORE_LEFT_H * 0.34f).toInt()
-        slab.put(bandHandle("Hide monitor panel") {
-            coreLeftOpen = false
-            render()
-        }, CORE_LEFT_W - 52, apex - 48, 52, 96)
+    private fun coreLeftContent(): FrameLayout {
+        val slab = fixedFrame(236, 250)
         slab.put(tv("MONITOR", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 18, 12, 90, 16)
         slab.put(switchButton(32), 160, 6, 32, 32)
         slab.put(closeButton(32), 196, 6, 32, 32)
@@ -698,30 +849,18 @@ class GameOverlayService : Service() {
         return slab
     }
 
-    private fun coreRightSlab(): View {
-        val slab = fixedFrame(CORE_RIGHT_W, CORE_RIGHT_H)
-        slab.background = ChevronPanelDrawable(
-            false, CORE_RIGHT_W.toFloat(), CORE_RIGHT_H.toFloat(),
-            34f, 36f, 26f, 0.34f, true, BandGlyph.HIDE, dpf(1f)
-        )
-        val apex = (CORE_RIGHT_H * 0.34f).toInt()
-        slab.put(bandHandle("Hide tools panel") {
-            coreRightOpen = false
-            render()
-        }, 0, apex - 48, 52, 96)
-
-        // Content sits to the right of the band, so everything is shifted by this much.
-        val ox = 40
-        slab.put(tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 32 + ox, 12, 100, 16)
+    private fun coreRightContent(): FrameLayout {
+        val slab = fixedFrame(260, 310)
+        slab.put(tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 32, 12, 100, 16)
         Tool.entries.forEachIndexed { index, tool ->
-            slab.put(toolButton(tool), 46 + ox + (index % 3) * 68, 36 + (index / 3) * 52, 44, 44)
+            slab.put(toolButton(tool), 46 + (index % 3) * 68, 36 + (index / 3) * 52, 44, 44)
         }
-        slab.put(tv("QUICK CONTROLS", 10f, Pal.MUTED, true, 0.14f), 32 + ox, 142, 200, 14)
+        slab.put(tv("QUICK CONTROLS", 10f, Pal.MUTED, true, 0.14f), 32, 142, 200, 14)
         Toggle.entries.forEachIndexed { index, toggle ->
-            slab.put(circleToggle(toggle), 46 + ox + index * 68, 160, 44, 44)
+            slab.put(circleToggle(toggle), 46 + index * 68, 160, 44, 44)
         }
-        slab.put(levelRow(Level.VOLUME), 28 + ox, 214, 222, 44)
-        slab.put(levelRow(Level.BRIGHTNESS), 28 + ox, 258, 222, 44)
+        slab.put(levelRow(Level.VOLUME), 28, 214, 222, 44)
+        slab.put(levelRow(Level.BRIGHTNESS), 28, 258, 222, 44)
         return slab
     }
 
@@ -739,7 +878,8 @@ class GameOverlayService : Service() {
         )
         CompactTab.entries.forEachIndexed { index, tab -> card.put(railTab(tab), 0, 8 + index * 60, 60, 56) }
         card.put(rule(), 60, 10, 1, 236)
-        card.put(tv("GAMECORE", 10f, Pal.CRIMSON_LIGHT, true, 0.16f), 72, 12, 120, 16)
+        card.put(tv("GAMECORE", 10f, Pal.CRIMSON_LIGHT, true, 0.16f), 72, 12, 106, 16)
+        card.put(collapseButton(32), 184, 6, 32, 32)
         card.put(switchButton(32), 220, 6, 32, 32)
         card.put(closeButton(32), 256, 6, 32, 32)
 
@@ -906,6 +1046,7 @@ class GameOverlayService : Service() {
         Tool.entries.forEachIndexed { index, tool ->
             dock.put(toolButton(tool), 444 + (index % 3) * 52, 48 + (index / 3) * 52, 44, 44)
         }
+        dock.put(collapseButton(38), 508, 0, 38, 38)
         dock.put(switchButton(38), 550, 0, 38, 38)
         dock.put(closeButton(38), 592, 0, 38, 38)
         return dock
@@ -975,6 +1116,7 @@ class GameOverlayService : Service() {
         listOf(Tool.COUNTER, Tool.STOPWATCH, Tool.BOOST).forEachIndexed { index, tool ->
             bar.put(toolButton(tool), 516 + index * 54, 44, 44, 44)
         }
+        bar.put(collapseButton(28), 666, 4, 28, 28)
         bar.put(switchButton(36), 206, 48, 36, 36)
         bar.put(closeButton(36), 458, 48, 36, 36)
 
@@ -1013,12 +1155,16 @@ class GameOverlayService : Service() {
             private set
 
         private const val KEY_OVERLAY = "selected_overlay"
-        private const val CORE_LEFT_W = 292
-        private const val CORE_LEFT_H = 250
-        private const val CORE_RIGHT_W = 300
-        private const val CORE_RIGHT_H = 310
-        private const val STUB_W = 34
-        private const val STUB_H = 120
+        private const val KEY_OPEN = "panels_open"
+        private const val KEY_TRIGGER_X = "trigger_x"
+        private const val KEY_TRIGGER_Y = "trigger_y"
+        private const val TRIGGER_W = 24
+        private const val TRIGGER_H = 84
+        private const val CORE_PANEL_W = 330
+        private const val CORE_TOP_INSET = 64f
+        private const val CORE_BOTTOM_INSET = 100f
+        private const val CORE_BAND = 30f
+        private const val CORE_APEX = 0.31f
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
         private const val NEVER_STARTED_MS = 60_000L

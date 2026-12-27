@@ -51,6 +51,7 @@ internal object OverlayIcons {
     const val VOLUME = "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11"
     const val BRIGHTNESS = "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M12 2.5v2.5 M12 19v2.5 M2.5 12H5 M19 12h2.5 M5.3 5.3l1.8 1.8 M16.9 16.9l1.8 1.8 M5.3 18.7l1.8-1.8 M16.9 7.1l1.8-1.8"
     const val CHEVRON = "M6 15l6-6 6 6"
+    const val COLLAPSE = "M6 9l6 6 6-6"
     const val PULSE = "M3 12h4l2-6 4 12 2-6h6"
     const val GRID = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"
     const val BOLT = "M13 2L4 14h7l-1 8 9-12h-7z"
@@ -127,25 +128,30 @@ internal class PolyDrawable(
 /** Which arrow the chevron panel shows on its band. */
 internal enum class BandGlyph { NONE, HIDE, SHOW }
 
+private val BAND_TOP: Int = Color.rgb(255, 138, 156)
+private val BAND_BOTTOM: Int = Color.rgb(222, 24, 62)
+private val HATCH: Int = Color.argb(238, 12, 6, 9)
+
 /**
  * Core side panel: dark glass body whose inner edge is a chevron carrying a hatched crimson band,
- * the look of the game-space panels this overlay follows. With [fill] false only the band is drawn,
- * which is the small tab left on the screen edge while a panel is retracted.
+ * the look of the game-space panels this overlay follows. The panel can be any height: the chevron
+ * and the band stretch top to bottom, only their horizontal size is fixed.
  *
- * Geometry is written for a panel on the left (inner edge on the right) in reference dp
- * ([refW] x [refH]) and mirrored for [innerOnRight] false. [topInset] and [bottomInset] pull the
- * chevron back from the frame edge at the top and bottom, [thickness] is the band width and
- * [apexRatio] where the point sits along the height.
+ * Geometry is written for a panel on the left (inner edge on the right) in dp, with x = 0 at the
+ * screen edge, and mirrored for [innerOnRight] false. [refW] is the design width, [topInset] and
+ * [bottomInset] pull the chevron back from that width at the top and bottom, [thickness] is the
+ * band width and [apexRatio] is where the point sits along the height.
+ *
+ * [outerExtraPx] widens the body past the design width on the screen-edge side, so the panel can be
+ * drawn into a camera cutout while the controls keep their place.
  */
 internal class ChevronPanelDrawable(
     private val innerOnRight: Boolean,
     private val refW: Float,
-    private val refH: Float,
     private val topInset: Float,
     private val bottomInset: Float,
     private val thickness: Float,
     private val apexRatio: Float,
-    private val fill: Boolean,
     private val glyph: BandGlyph,
     private val strokePx: Float
 ) : Drawable() {
@@ -166,7 +172,7 @@ internal class ChevronPanelDrawable(
     private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val hatchPaint = Paint().apply {
         style = Paint.Style.FILL
-        color = Color.argb(238, 12, 6, 9)
+        color = HATCH
     }
     private val bandEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -196,67 +202,73 @@ internal class ChevronPanelDrawable(
     private var hatchPeriod = 1f
     private var hatchGap = 1f
 
+    /** Extra body width on the screen-edge side, in px. Set once the cutout depth is known. */
+    var outerExtraPx: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            onBoundsChange(bounds)
+            invalidateSelf()
+        }
+
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
-        val sx = bounds.width() / refW
-        val sy = bounds.height() / refH
-        val unit = sy
-        fun px(x: Float): Float = bounds.left + (if (innerOnRight) x else refW - x) * sx
-        fun py(y: Float): Float = bounds.top + y * sy
+        val extra = outerExtraPx.toFloat()
+        val unit = ((bounds.width() - extra) / refW).coerceAtLeast(0.01f)
+        val top = bounds.top.toFloat()
+        val bottom = bounds.bottom.toFloat()
+        val apexY = top + bounds.height() * apexRatio
+        val outerEdge = if (innerOnRight) bounds.left.toFloat() else bounds.right.toFloat()
+        fun px(x: Float): Float =
+            if (innerOnRight) bounds.left + extra + x * unit else bounds.right - extra - x * unit
 
-        val apexY = refH * apexRatio
         val topX = refW - topInset
         val bottomX = refW - bottomInset
         val strip = 6f
 
         body.reset()
-        body.moveTo(px(0f), py(0f))
-        body.lineTo(px(topX), py(0f))
-        body.lineTo(px(refW), py(apexY))
-        body.lineTo(px(bottomX), py(refH))
-        body.lineTo(px(0f), py(refH))
+        body.moveTo(outerEdge, top)
+        body.lineTo(px(topX), top)
+        body.lineTo(px(refW), apexY)
+        body.lineTo(px(bottomX), bottom)
+        body.lineTo(outerEdge, bottom)
         body.close()
 
         band.reset()
-        band.moveTo(px(topX), py(0f))
-        band.lineTo(px(refW), py(apexY))
-        band.lineTo(px(bottomX), py(refH))
-        band.lineTo(px(bottomX - thickness), py(refH))
-        band.lineTo(px(refW - thickness), py(apexY))
-        band.lineTo(px(topX - thickness), py(0f))
+        band.moveTo(px(topX), top)
+        band.lineTo(px(refW), apexY)
+        band.lineTo(px(bottomX), bottom)
+        band.lineTo(px(bottomX - thickness), bottom)
+        band.lineTo(px(refW - thickness), apexY)
+        band.lineTo(px(topX - thickness), top)
         band.close()
 
         soft.reset()
-        soft.moveTo(px(topX - thickness), py(0f))
-        soft.lineTo(px(refW - thickness), py(apexY))
-        soft.lineTo(px(bottomX - thickness), py(refH))
-        soft.lineTo(px(bottomX - thickness - strip), py(refH))
-        soft.lineTo(px(refW - thickness - strip), py(apexY))
-        soft.lineTo(px(topX - thickness - strip), py(0f))
+        soft.moveTo(px(topX - thickness), top)
+        soft.lineTo(px(refW - thickness), apexY)
+        soft.lineTo(px(bottomX - thickness), bottom)
+        soft.lineTo(px(bottomX - thickness - strip), bottom)
+        soft.lineTo(px(refW - thickness - strip), apexY)
+        soft.lineTo(px(topX - thickness - strip), top)
         soft.close()
 
         arrow.reset()
         val cx = refW - thickness / 2f
         val reach = if (glyph == BandGlyph.HIDE) -3f else 3f
-        arrow.moveTo(px(cx - reach), py(apexY - 8f))
-        arrow.lineTo(px(cx + reach), py(apexY))
-        arrow.lineTo(px(cx - reach), py(apexY + 8f))
+        arrow.moveTo(px(cx - reach), apexY - 8f * unit)
+        arrow.lineTo(px(cx + reach), apexY)
+        arrow.lineTo(px(cx - reach), apexY + 8f * unit)
 
-        bandPaint.shader = LinearGradient(
-            0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(),
-            Color.rgb(255, 138, 156), Color.rgb(222, 24, 62), Shader.TileMode.CLAMP
-        )
+        bandPaint.shader = LinearGradient(0f, top, 0f, bottom, BAND_TOP, BAND_BOTTOM, Shader.TileMode.CLAMP)
         hatchPeriod = 9f * unit
         hatchGap = 3.2f * unit
     }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
-        if (fill) {
-            canvas.drawPath(body, bodyPaint)
-            canvas.drawPath(body, edgePaint)
-            canvas.drawPath(soft, softPaint)
-        }
+        canvas.drawPath(body, bodyPaint)
+        canvas.drawPath(body, edgePaint)
+        canvas.drawPath(soft, softPaint)
         canvas.drawPath(band, bandPaint)
 
         // Dark bars across the band give the hatched look.
@@ -274,6 +286,117 @@ internal class ChevronPanelDrawable(
             canvas.drawPath(arrow, glyphShadow)
             canvas.drawPath(arrow, glyphPaint)
         }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        bodyPaint.alpha = alpha
+        bandPaint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        bodyPaint.colorFilter = colorFilter
+        bandPaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * The one slim trigger that opens a collapsed overlay: a hatched crimson pill with a chevron that
+ * points toward the middle of the screen ([pointsRight] is updated after it is dragged across).
+ */
+internal class TriggerDrawable(private val unit: Float) : Drawable() {
+    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Pal.GLASS
+    }
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val hatchPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = HATCH
+    }
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(235, 255, 150, 165)
+        strokeWidth = unit
+        strokeJoin = Paint.Join.MITER
+    }
+    private val glyphShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(230, 12, 6, 9)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = unit * 4.2f
+    }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = unit * 2f
+    }
+    private val shape = Path()
+    private val arrow = Path()
+
+    var pointsRight: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            onBoundsChange(bounds)
+            invalidateSelf()
+        }
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        val half = unit / 2f
+        val l = bounds.left + half
+        val t = bounds.top + half
+        val r = bounds.right - half
+        val b = bounds.bottom - half
+        val cut = 6f * unit
+        shape.reset()
+        shape.moveTo(l + cut, t)
+        shape.lineTo(r - cut, t)
+        shape.lineTo(r, t + cut)
+        shape.lineTo(r, b - cut)
+        shape.lineTo(r - cut, b)
+        shape.lineTo(l + cut, b)
+        shape.lineTo(l, b - cut)
+        shape.lineTo(l, t + cut)
+        shape.close()
+
+        val cx = bounds.exactCenterX()
+        val cy = bounds.exactCenterY()
+        val reach = 3f * unit * (if (pointsRight) 1f else -1f)
+        arrow.reset()
+        arrow.moveTo(cx - reach, cy - 8f * unit)
+        arrow.lineTo(cx + reach, cy)
+        arrow.lineTo(cx - reach, cy + 8f * unit)
+
+        bandPaint.shader = LinearGradient(
+            0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(), BAND_TOP, BAND_BOTTOM, Shader.TileMode.CLAMP
+        )
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        canvas.drawPath(shape, bodyPaint)
+        canvas.save()
+        canvas.clipPath(shape)
+        canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), bandPaint)
+        val period = 9f * unit
+        var y = b.top + period * 0.5f
+        while (y < b.bottom) {
+            canvas.drawRect(b.left.toFloat(), y, b.right.toFloat(), y + 3.2f * unit, hatchPaint)
+            y += period
+        }
+        canvas.restore()
+        canvas.drawPath(shape, outlinePaint)
+        canvas.drawPath(arrow, glyphShadow)
+        canvas.drawPath(arrow, glyphPaint)
     }
 
     override fun setAlpha(alpha: Int) {
