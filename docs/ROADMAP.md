@@ -10,6 +10,8 @@
 - [x] Four overlay layouts, foreground service and floating-window lifecycle.
 - [x] Game booster session: background trim, Game Mode (Shizuku or root), optional DND, restore on exit.
 - [ ] Verify `cmd game` syntax on real devices and add per-game booster options.
-- [ ] Notification listener for small popups; timer tool.
+- [x] Overlay tools that really work: timer, stopwatch, counter, ping, flashlight, rotation lock, max brightness, mute.
+- [x] Change the performance mode from the overlay, with per-mode colours and animations.
+- [ ] Notification listener for small popups.
 - [ ] Verified FPS, CPU and GPU sources.
 - [ ] Dual Energy Rail overlay and device testing.

@@ -1,11 +1,13 @@
 package com.gamecore.overlay
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -13,27 +15,91 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.PathParser
+import com.gamecore.runtime.GameMode
 import kotlin.math.PI
 import kotlin.math.roundToInt
 
-/** GameCore palette: crimson accent on deep black glass. */
+/** Colours of one performance mode: the accent, a lighter tone for text and highlights, a deeper tone for fills. */
+internal class Tone(val main: Int, val light: Int, val deep: Int)
+
+/** Each mode has its own colour, from hot red for Overclock to cool teal for Ultra Power Saver. */
+internal fun modeTone(mode: GameMode): Tone = when (mode) {
+    GameMode.OVERCLOCK -> Tone(Color.rgb(255, 69, 88), Color.rgb(255, 122, 136), Color.rgb(214, 26, 52))
+    GameMode.DIABLO -> Tone(Color.rgb(255, 122, 26), Color.rgb(255, 168, 96), Color.rgb(204, 86, 8))
+    GameMode.PERFORMANCE -> Tone(Color.rgb(255, 196, 31), Color.rgb(255, 224, 120), Color.rgb(201, 150, 4))
+    GameMode.STANDARD -> Tone(Color.rgb(61, 139, 255), Color.rgb(128, 178, 255), Color.rgb(30, 92, 205))
+    GameMode.POWER_SAVER -> Tone(Color.rgb(46, 213, 115), Color.rgb(116, 232, 165), Color.rgb(22, 160, 84))
+    GameMode.ULTRA_POWER_SAVER -> Tone(Color.rgb(25, 211, 197), Color.rgb(104, 233, 223), Color.rgb(12, 150, 140))
+}
+
+/**
+ * The overlay's live accent colour. It follows the performance mode and is blended from the old
+ * mode's colour to the new one when the mode changes. Custom-drawn parts read it while drawing, so
+ * they change colour with it; parts that bake colours into drawables are rebuilt by the service.
+ */
+internal object Accent {
+    var main: Int = Color.rgb(255, 77, 99)
+        private set
+    var light: Int = Color.rgb(255, 107, 125)
+        private set
+    var deep: Int = Color.rgb(217, 25, 59)
+        private set
+
+    fun a(alpha: Int): Int = withAlpha(main, alpha)
+    fun lightA(alpha: Int): Int = withAlpha(light, alpha)
+    fun deepA(alpha: Int): Int = withAlpha(deep, alpha)
+
+    /** A very light tint, readable on dark glass. */
+    val pale: Int get() = mix(light, Color.WHITE, 0.62f)
+
+    /** Top colour of the hatched band, a little brighter than [light]. */
+    val bandTop: Int get() = mix(light, Color.WHITE, 0.22f)
+
+    fun set(tone: Tone) {
+        main = tone.main
+        light = tone.light
+        deep = tone.deep
+    }
+
+    fun blend(from: Tone, to: Tone, t: Float) {
+        main = mix(from.main, to.main, t)
+        light = mix(from.light, to.light, t)
+        deep = mix(from.deep, to.deep, t)
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
+    fun mix(from: Int, to: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        return Color.rgb(
+            (Color.red(from) + (Color.red(to) - Color.red(from)) * f).roundToInt(),
+            (Color.green(from) + (Color.green(to) - Color.green(from)) * f).roundToInt(),
+            (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * f).roundToInt()
+        )
+    }
+}
+
+/** GameCore palette: the accent (crimson until a mode colours it) on deep black glass. */
 internal object Pal {
-    val CRIMSON: Int = Color.rgb(255, 77, 99)
-    val CRIMSON_LIGHT: Int = Color.rgb(255, 107, 125)
-    val CRIMSON_DEEP: Int = Color.rgb(217, 25, 59)
+    val CRIMSON: Int get() = Accent.main
+    val CRIMSON_LIGHT: Int get() = Accent.light
+    val CRIMSON_DEEP: Int get() = Accent.deep
     val TEXT: Int = Color.rgb(244, 238, 240)
     val MUTED: Int = Color.rgb(185, 174, 178)
     val GLASS: Int = Color.argb(238, 14, 7, 10)
-    val GLASS_EDGE: Int = Color.argb(170, 255, 107, 125)
+    val GLASS_EDGE: Int get() = Accent.lightA(170)
     val TRACK: Int = Color.argb(36, 255, 255, 255)
 }
 
@@ -52,6 +118,18 @@ internal object OverlayIcons {
     const val BRIGHTNESS = "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M12 2.5v2.5 M12 19v2.5 M2.5 12H5 M19 12h2.5 M5.3 5.3l1.8 1.8 M16.9 16.9l1.8 1.8 M5.3 18.7l1.8-1.8 M16.9 7.1l1.8-1.8"
     const val CHEVRON = "M6 15l6-6 6 6"
     const val COLLAPSE = "M6 9l6 6 6-6"
+    const val GAUGE = "M4.5 17a8.5 8.5 0 1 1 15 0 M12 14l4-5 M7 20h10"
+    const val FLAME = "M12 3c.6 3.2 4.6 5.2 4.6 10a4.6 4.6 0 0 1-9.2 0c0-2.1 1-3.6 2.5-4.6.1 1.6.8 2.6 1.8 2.6C11.6 8.4 11 6 12 3z"
+    const val SLIDERS = "M5 8h14 M5 16h14 M9 5v6 M15 13v6"
+    const val LEAF = "M5 19c0-8.5 5-13.5 14-14.5 0 9-5 14.5-13 14.5 M5 19l7-7"
+    const val BATTERY = "M3.5 8h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-14a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z M21 11v2 M5.5 11v2"
+    const val HOME = "M4 11l8-7 8 7 M6 10v10h12V10 M10 20v-6h4v6"
+    const val MUTE = "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M16 9.5l5 5 M21 9.5l-5 5"
+    const val FLASH = "M9 2.5h6v4H9z M10 6.5L8 10v11.5h8V10l-2-3.5 M12 12v3"
+    const val ROTATE = "M4.5 12a7.5 7.5 0 0 1 13-5 M18 3v4h-4 M19.5 12a7.5 7.5 0 0 1-13 5 M6 21v-4h4"
+    const val BRIGHT_MAX = "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M4.9 4.9l2.1 2.1 M17 17l2.1 2.1 M4.9 19.1L7 17 M17 7l2.1-2.1"
+    const val PING = "M3 9a14 14 0 0 1 18 0 M6 12.5a9.5 9.5 0 0 1 12 0 M9 16a5 5 0 0 1 6 0 M12 19.5v.01"
+    const val CUBE = "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5"
     const val PULSE = "M3 12h4l2-6 4 12 2-6h6"
     const val GRID = "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"
     const val BOLT = "M13 2L4 14h7l-1 8 9-12h-7z"
@@ -128,8 +206,6 @@ internal class PolyDrawable(
 /** Which arrow the chevron panel shows on its band. */
 internal enum class BandGlyph { NONE, HIDE, SHOW }
 
-private val BAND_TOP: Int = Color.rgb(255, 138, 156)
-private val BAND_BOTTOM: Int = Color.rgb(222, 24, 62)
 private val HATCH: Int = Color.argb(238, 12, 6, 9)
 
 /**
@@ -201,6 +277,25 @@ internal class ChevronPanelDrawable(
     private val arrow = Path()
     private var hatchPeriod = 1f
     private var hatchGap = 1f
+    private var bandTopPx = 0f
+    private var bandBottomPx = 1f
+    private var shaderKey = 0
+
+    // A bright sweep that runs down the band when the mode changes. 0 and 1 mean idle.
+    private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sweepMatrix = Matrix()
+    private val sweepShader = LinearGradient(
+        0f, 0f, 0f, 1f,
+        intArrayOf(Color.argb(0, 255, 255, 255), Color.argb(225, 255, 238, 242), Color.argb(0, 255, 255, 255)),
+        floatArrayOf(0f, 0.5f, 1f),
+        Shader.TileMode.CLAMP
+    )
+
+    var phase: Float = 0f
+        set(value) {
+            field = value
+            invalidateSelf()
+        }
 
     /** Extra body width on the screen-edge side, in px. Set once the cutout depth is known. */
     var outerExtraPx: Int = 0
@@ -259,13 +354,27 @@ internal class ChevronPanelDrawable(
         arrow.lineTo(px(cx + reach), apexY)
         arrow.lineTo(px(cx - reach), apexY + 8f * unit)
 
-        bandPaint.shader = LinearGradient(0f, top, 0f, bottom, BAND_TOP, BAND_BOTTOM, Shader.TileMode.CLAMP)
+        bandTopPx = top
+        bandBottomPx = bottom
+        shaderKey = 0
         hatchPeriod = 9f * unit
         hatchGap = 3.2f * unit
     }
 
+    /** The band and its edges follow the live accent, so a mode change recolours them frame by frame. */
+    private fun followAccent() {
+        edgePaint.color = Pal.GLASS_EDGE
+        bandEdgePaint.color = Accent.lightA(235)
+        val key = Accent.main xor (Accent.deep * 31)
+        if (key != shaderKey || bandPaint.shader == null) {
+            shaderKey = key
+            bandPaint.shader = LinearGradient(0f, bandTopPx, 0f, bandBottomPx, Accent.bandTop, Accent.deep, Shader.TileMode.CLAMP)
+        }
+    }
+
     override fun draw(canvas: Canvas) {
         val b = bounds
+        followAccent()
         canvas.drawPath(body, bodyPaint)
         canvas.drawPath(body, edgePaint)
         canvas.drawPath(soft, softPaint)
@@ -280,6 +389,20 @@ internal class ChevronPanelDrawable(
             y += hatchPeriod
         }
         canvas.restore()
+
+        if (phase > 0f && phase < 1f) {
+            val span = b.height() * 0.22f
+            val top = b.top - span + (b.height() + span) * phase
+            sweepMatrix.reset()
+            sweepMatrix.setScale(1f, span)
+            sweepMatrix.postTranslate(0f, top)
+            sweepShader.setLocalMatrix(sweepMatrix)
+            sweepPaint.shader = sweepShader
+            canvas.save()
+            canvas.clipPath(band)
+            canvas.drawRect(b.left.toFloat(), top, b.right.toFloat(), top + span, sweepPaint)
+            canvas.restore()
+        }
 
         canvas.drawPath(band, bandEdgePaint)
         if (glyph != BandGlyph.NONE) {
@@ -305,109 +428,77 @@ internal class ChevronPanelDrawable(
 }
 
 /**
- * The one slim trigger that opens a collapsed overlay: a hatched crimson pill with a chevron that
- * points toward the middle of the screen ([pointsRight] is updated after it is dragged across).
+ * The one trigger that opens a collapsed overlay: a thin glowing line in the mode's colour that
+ * fades out at both ends. The view around it is a little wider than the line so a finger can hit it.
+ * [pulse] (0 to 1) swells the glow, used when the overlay starts and when the mode changes.
  */
 internal class TriggerDrawable(private val unit: Float) : Drawable() {
-    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Pal.GLASS
-    }
-    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val hatchPaint = Paint().apply {
-        style = Paint.Style.FILL
-        color = HATCH
-    }
-    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(235, 255, 150, 165)
-        strokeWidth = unit
-        strokeJoin = Paint.Join.MITER
-    }
-    private val glyphShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.argb(230, 12, 6, 9)
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = unit * 4.2f
     }
-    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.WHITE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = unit * 2f
+        strokeWidth = 3f * unit
     }
-    private val shape = Path()
-    private val arrow = Path()
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1f * unit
+        color = Color.argb(235, 255, 255, 255)
+    }
+    private val fade = floatArrayOf(0f, 0.22f, 0.78f, 1f)
+    private var lineShader: LinearGradient? = null
+    private var glowShader: LinearGradient? = null
+    private var shaderKey = 0
+    private var shaderTop = 0f
+    private var shaderBottom = 0f
 
-    var pointsRight: Boolean = true
+    var pulse: Float = 0f
         set(value) {
-            if (field == value) return
             field = value
-            onBoundsChange(bounds)
             invalidateSelf()
         }
 
-    override fun onBoundsChange(bounds: Rect) {
-        super.onBoundsChange(bounds)
-        val half = unit / 2f
-        val l = bounds.left + half
-        val t = bounds.top + half
-        val r = bounds.right - half
-        val b = bounds.bottom - half
-        val cut = 6f * unit
-        shape.reset()
-        shape.moveTo(l + cut, t)
-        shape.lineTo(r - cut, t)
-        shape.lineTo(r, t + cut)
-        shape.lineTo(r, b - cut)
-        shape.lineTo(r - cut, b)
-        shape.lineTo(l + cut, b)
-        shape.lineTo(l, b - cut)
-        shape.lineTo(l, t + cut)
-        shape.close()
-
-        val cx = bounds.exactCenterX()
-        val cy = bounds.exactCenterY()
-        val reach = 3f * unit * (if (pointsRight) 1f else -1f)
-        arrow.reset()
-        arrow.moveTo(cx - reach, cy - 8f * unit)
-        arrow.lineTo(cx + reach, cy)
-        arrow.lineTo(cx - reach, cy + 8f * unit)
-
-        bandPaint.shader = LinearGradient(
-            0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(), BAND_TOP, BAND_BOTTOM, Shader.TileMode.CLAMP
-        )
-    }
-
     override fun draw(canvas: Canvas) {
         val b = bounds
-        canvas.drawPath(shape, bodyPaint)
-        canvas.save()
-        canvas.clipPath(shape)
-        canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), bandPaint)
-        val period = 9f * unit
-        var y = b.top + period * 0.5f
-        while (y < b.bottom) {
-            canvas.drawRect(b.left.toFloat(), y, b.right.toFloat(), y + 3.2f * unit, hatchPaint)
-            y += period
+        val cx = b.exactCenterX()
+        val top = b.top + 3f * unit
+        val bottom = b.bottom - 3f * unit
+        if (bottom <= top) return
+        if (accentKey() != shaderKey || top != shaderTop || bottom != shaderBottom) {
+            shaderKey = accentKey()
+            shaderTop = top
+            shaderBottom = bottom
+            lineShader = LinearGradient(
+                0f, top, 0f, bottom,
+                intArrayOf(Accent.a(0), Accent.light, Accent.light, Accent.a(0)), fade, Shader.TileMode.CLAMP
+            )
+            glowShader = LinearGradient(
+                0f, top, 0f, bottom,
+                intArrayOf(Accent.a(0), Accent.a(120), Accent.a(120), Accent.a(0)), fade, Shader.TileMode.CLAMP
+            )
         }
-        canvas.restore()
-        canvas.drawPath(shape, outlinePaint)
-        canvas.drawPath(arrow, glyphShadow)
-        canvas.drawPath(arrow, glyphPaint)
+        glowPaint.shader = glowShader
+        glowPaint.strokeWidth = (7f + 7f * pulse) * unit
+        canvas.drawLine(cx, top, cx, bottom, glowPaint)
+        linePaint.shader = lineShader
+        linePaint.strokeWidth = (3f + 1.5f * pulse) * unit
+        canvas.drawLine(cx, top, cx, bottom, linePaint)
+        val inner = (bottom - top) * 0.2f
+        canvas.drawLine(cx, top + inner, cx, bottom - inner, corePaint)
     }
 
+    private fun accentKey(): Int = Accent.main xor (Accent.light * 17)
+
     override fun setAlpha(alpha: Int) {
-        bodyPaint.alpha = alpha
-        bandPaint.alpha = alpha
+        linePaint.alpha = alpha
         invalidateSelf()
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
-        bodyPaint.colorFilter = colorFilter
-        bandPaint.colorFilter = colorFilter
+        linePaint.colorFilter = colorFilter
         invalidateSelf()
     }
 
@@ -481,12 +572,12 @@ internal class CircleIconButton(
     }
 
     fun primary() {
-        look(Color.argb(51, 255, 50, 80), Pal.CRIMSON, 1.5f, Color.WHITE)
+        look(Accent.a(51), Pal.CRIMSON, 1.5f, Color.WHITE)
     }
 
     fun setOn(on: Boolean) {
         if (on) {
-            look(Color.argb(170, 200, 20, 50), Pal.CRIMSON_LIGHT, 1.5f, Color.WHITE)
+            look(Accent.deepA(170), Pal.CRIMSON_LIGHT, 1.5f, Color.WHITE)
         } else {
             look(Color.argb(204, 22, 12, 16), Color.argb(50, 255, 255, 255), 1f, Pal.CRIMSON_LIGHT)
         }
@@ -495,7 +586,14 @@ internal class CircleIconButton(
 }
 
 /** 66x58 icon-over-label tile with cut corners, used for tools and switches. */
-internal class TileButton(context: Context, iconPath: String, private val label: String) : LinearLayout(context) {
+internal class TileButton(
+    context: Context,
+    iconPath: String,
+    private val label: String,
+    private val refW: Float = 66f,
+    private val refH: Float = 58f,
+    private val captionSp: Float = 10.5f
+) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private val icon = IconView(context, iconPath, Pal.CRIMSON_LIGHT)
     private val caption = TextView(context)
@@ -509,7 +607,7 @@ internal class TileButton(context: Context, iconPath: String, private val label:
         val iconPx = (20 * density).roundToInt()
         addView(icon, LinearLayout.LayoutParams(iconPx, iconPx))
         caption.text = label
-        caption.textSize = 10.5f
+        caption.textSize = captionSp
         caption.includeFontPadding = false
         caption.maxLines = 1
         caption.gravity = Gravity.CENTER
@@ -525,9 +623,9 @@ internal class TileButton(context: Context, iconPath: String, private val label:
     }
 
     private fun look(on: Boolean) {
-        val fill = if (on) Color.argb(160, 190, 20, 50) else Color.argb(206, 22, 12, 16)
+        val fill = if (on) Accent.deepA(160) else Color.argb(206, 22, 12, 16)
         val edge = if (on) Pal.CRIMSON_LIGHT else Color.argb(64, 255, 255, 255)
-        background = PolyDrawable(fill, edge, density, cutPoints(66f, 58f, 0f, 8f, 0f, 8f), 66f, 58f)
+        background = PolyDrawable(fill, edge, density, cutPoints(refW, refH, 0f, 8f, 0f, 8f), refW, refH)
         icon.tint = if (on) Color.WHITE else Pal.CRIMSON_LIGHT
         caption.setTextColor(if (on) Color.WHITE else Pal.TEXT)
     }
@@ -581,6 +679,8 @@ internal class RingGauge(context: Context, private val label: String) : View(con
     private val oval = RectF()
 
     override fun onDraw(canvas: Canvas) {
+        arc.color = Pal.CRIMSON
+        labelPaint.color = Pal.CRIMSON_LIGHT
         val w = width.toFloat()
         val h = height.toFloat()
         val unit = w / 64f
@@ -616,6 +716,7 @@ internal class SegmentBar(context: Context) : View(context) {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Pal.CRIMSON }
 
     override fun onDraw(canvas: Canvas) {
+        fillPaint.color = Pal.CRIMSON
         val h = height.toFloat()
         val pad = 4f * density
         val segment = 6f * density
@@ -634,18 +735,27 @@ internal class SegmentBar(context: Context) : View(context) {
     }
 }
 
+/** What the volume and brightness rows need from a slider, whatever it looks like. */
+internal interface LevelControl {
+    var level: Float
+    var onLevel: ((Float) -> Unit)?
+    var onBlockedTouch: (() -> Unit)?
+    val dragging: Boolean
+    var blocked: Boolean
+}
+
 /** Touch slider drawn as a skewed segmented bar with a white thumb. */
-internal class LevelSlider(context: Context) : View(context) {
-    var level: Float = 0f
+internal class LevelSlider(context: Context) : View(context), LevelControl {
+    override var level: Float = 0f
         set(value) {
             field = value.coerceIn(0f, 1f)
             invalidate()
         }
-    var onLevel: ((Float) -> Unit)? = null
-    var onBlockedTouch: (() -> Unit)? = null
-    var dragging: Boolean = false
+    override var onLevel: ((Float) -> Unit)? = null
+    override var onBlockedTouch: (() -> Unit)? = null
+    override var dragging: Boolean = false
         private set
-    var blocked: Boolean = false
+    override var blocked: Boolean = false
         set(value) {
             field = value
             alpha = if (value) 0.5f else 1f
@@ -658,6 +768,7 @@ internal class LevelSlider(context: Context) : View(context) {
     private val thumb = Path()
 
     override fun onDraw(canvas: Canvas) {
+        fillPaint.color = Pal.CRIMSON
         val pad = 6f * density
         val cy = height / 2f
         val barH = 6f * density
@@ -769,5 +880,331 @@ internal class FpsDial(context: Context) : View(context) {
         caption.letterSpacing = 0.22f
         canvas.drawText(valueText, cx, cy - 22f * s, number)
         canvas.drawText("FPS", cx, cy - 5f * s, caption)
+    }
+}
+
+
+/**
+ * Tall vertical slider made of horizontal stripes that taper toward the bottom, the way the game
+ * space panels draw them. The slanted side faces the chevron band ([bandOnRight] says which side
+ * that is). Same contract as [LevelSlider] so volume and brightness reuse their wiring.
+ */
+internal class WedgeSlider(context: Context, private val bandOnRight: Boolean) : View(context), LevelControl {
+    override var level: Float = 0f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+    override var onLevel: ((Float) -> Unit)? = null
+    override var onBlockedTouch: (() -> Unit)? = null
+    override var dragging: Boolean = false
+        private set
+    override var blocked: Boolean = false
+        set(value) {
+            field = value
+            alpha = if (value) 0.5f else 1f
+        }
+
+    private val density = resources.displayMetrics.density
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Pal.TRACK }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Pal.CRIMSON }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val bar = RectF()
+
+    private var intro = 1f
+
+    /** Startup animation: the stripes fill up from the bottom to the current level. */
+    fun playIntro(delayMs: Long) {
+        intro = 0f
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            startDelay = delayMs
+            duration = 650L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                intro = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun pad(): Float = 8f * density
+
+    /** Width of the stripe at [frac] along the slider, 0 at the bottom and 1 at the top. */
+    private fun stripeWidth(frac: Float): Float = width * (0.34f + 0.66f * frac)
+
+    private fun place(frac: Float, top: Float, bottom: Float): RectF {
+        val w = stripeWidth(frac)
+        if (bandOnRight) bar.set(0f, top, w, bottom) else bar.set(width - w, top, width.toFloat(), bottom)
+        return bar
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        fillPaint.color = Pal.CRIMSON
+        val pad = pad()
+        val stripe = 4f * density
+        val gap = 3f * density
+        val usable = height - 2f * pad
+        val count = ((usable + gap) / (stripe + gap)).toInt().coerceAtLeast(2)
+        val shown = level * intro
+        val filled = (count * shown).roundToInt()
+        for (i in 0 until count) {
+            val frac = i / (count - 1f)
+            val bottom = height - pad - i * (stripe + gap)
+            canvas.drawRect(place(frac, bottom - stripe, bottom), if (i < filled) fillPaint else trackPaint)
+        }
+        val y = height - pad - usable * shown
+        val frac = shown
+        val w = stripeWidth(frac) + 8f * density
+        val thick = 3f * density
+        if (bandOnRight) bar.set(-2f * density, y - thick / 2f, w - 2f * density, y + thick / 2f)
+        else bar.set(width - w + 2f * density, y - thick / 2f, width + 2f * density, y + thick / 2f)
+        canvas.drawRoundRect(bar, thick / 2f, thick / 2f, thumbPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+            if (blocked) {
+                if (action == MotionEvent.ACTION_DOWN) onBlockedTouch?.invoke()
+                return true
+            }
+            dragging = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            val pad = pad()
+            level = (1f - (event.y - pad) / (height - 2f * pad)).coerceIn(0f, 1f)
+            onLevel?.invoke(level)
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            dragging = false
+        }
+        return true
+    }
+}
+
+/**
+ * Big italic readout with two thin ellipse swooshes behind it, like the CPU frequency in the game
+ * space panels. A dash is drawn when there is no real reading.
+ */
+internal class ReadoutGauge(
+    context: Context,
+    private val label: String,
+    private val unit: String
+) : View(context) {
+    var valueText: String = "\u2014"
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    private val density = resources.displayMetrics.density
+
+    /** 0 hides the readout, 1 shows it. The swooshes rotate into place while it grows from 0 to 1. */
+    var reveal: Float = 1f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+    /** Startup animation: the swooshes spin in and the value fades up. */
+    fun playIntro(delayMs: Long) {
+        reveal = 0f
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            startDelay = delayMs
+            duration = 700L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { reveal = it.animatedValue as Float }
+            start()
+        }
+    }
+
+    private val swoosh = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Pal.CRIMSON
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+    }
+    private val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Pal.CRIMSON_LIGHT
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Pal.CRIMSON_LIGHT
+        typeface = Typeface.DEFAULT_BOLD
+        letterSpacing = 0.18f
+    }
+    private val oval = RectF()
+
+    init {
+        contentDescription = label
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        swoosh.color = Pal.CRIMSON
+        unitPaint.color = Pal.CRIMSON_LIGHT
+        labelPaint.color = Pal.CRIMSON_LIGHT
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2f
+        val cy = h * 0.56f
+
+        val r = reveal
+        swoosh.strokeWidth = 1.6f * density
+        swoosh.color = Pal.CRIMSON
+        swoosh.alpha = (170 * r).toInt()
+        canvas.save()
+        canvas.rotate(-14f - 70f * (1f - r), cx, cy)
+        oval.set(cx - w * 0.47f, cy - h * 0.27f, cx + w * 0.47f, cy + h * 0.27f)
+        canvas.drawOval(oval, swoosh)
+        canvas.restore()
+        swoosh.strokeWidth = 1f * density
+        swoosh.alpha = (95 * r).toInt()
+        canvas.save()
+        canvas.rotate(11f + 60f * (1f - r), cx, cy)
+        oval.set(cx - w * 0.40f, cy - h * 0.2f, cx + w * 0.40f, cy + h * 0.2f)
+        canvas.drawOval(oval, swoosh)
+        canvas.restore()
+
+        labelPaint.textSize = 9.5f * density
+        labelPaint.alpha = (255 * r).toInt()
+        canvas.drawText(label, 4f * density, 12f * density, labelPaint)
+        valuePaint.alpha = (255 * r).toInt()
+        unitPaint.alpha = (255 * r).toInt()
+
+        valuePaint.textSize = (h * 0.40f).coerceAtMost(w * 0.30f)
+        unitPaint.textSize = valuePaint.textSize * 0.38f
+        val valueW = valuePaint.measureText(valueText)
+        val unitW = unitPaint.measureText(unit)
+        val gap = 3f * density
+        val total = valueW + gap + unitW
+        val x = (cx - total / 2f).coerceAtLeast(2f * density)
+        val baseline = cy + valuePaint.textSize * 0.36f
+        canvas.drawText(valueText, x, baseline, valuePaint)
+        canvas.drawText(unit, x + valueW + gap, baseline, unitPaint)
+    }
+}
+
+/** Pointed-end chip used for the mode name and for the Do Not Disturb state. */
+internal class ModeChip(
+    context: Context,
+    private val wDp: Float,
+    private val hDp: Float
+) : TextView(context) {
+    private val density = resources.displayMetrics.density
+
+    init {
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        typeface = Typeface.DEFAULT_BOLD
+        textSize = 9.5f
+        letterSpacing = 0.05f
+        isClickable = true
+        isFocusable = true
+        setPadding((10 * density).roundToInt(), 0, (10 * density).roundToInt(), 0)
+        look(false)
+    }
+
+    fun look(on: Boolean) {
+        val tip = hDp / 2f
+        background = PolyDrawable(
+            if (on) Accent.deepA(120) else Accent.a(46),
+            if (on) Pal.CRIMSON_LIGHT else Accent.a(160),
+            density,
+            floatArrayOf(tip, 0f, wDp - tip, 0f, wDp, tip, wDp - tip, hDp, tip, hDp, 0f, tip),
+            wDp,
+            hDp
+        )
+        setTextColor(if (on) Color.WHITE else Accent.pale)
+    }
+
+    /** Sets the text and, if it changed while on screen, slides the new text in. */
+    fun swapText(value: String) {
+        if (text.toString() == value) return
+        text = value
+        if (!isAttachedToWindow) return
+        animate().cancel()
+        alpha = 0.15f
+        translationY = 6f * density
+        animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(170L).start()
+    }
+}
+
+/** Outlined feature card: icon and one line at the top, name below. The chosen one is outlined in crimson. */
+internal class FeatureCard(
+    context: Context,
+    iconPath: String,
+    line: String,
+    name: String,
+    private val wDp: Float,
+    private val hDp: Float
+) : LinearLayout(context) {
+    private val density = resources.displayMetrics.density
+    private val icon = IconView(context, iconPath, Pal.CRIMSON_LIGHT)
+    private val nameView = TextView(context)
+    private val lineView = TextView(context)
+    private var chosen = false
+
+    init {
+        orientation = LinearLayout.VERTICAL
+        isClickable = true
+        isFocusable = true
+        contentDescription = name
+        val pad = (7 * density).roundToInt()
+        setPadding(pad, (6 * density).roundToInt(), pad, (6 * density).roundToInt())
+
+        val top = LinearLayout(context)
+        top.orientation = LinearLayout.HORIZONTAL
+        top.gravity = Gravity.CENTER_VERTICAL
+        val iconPx = (20 * density).roundToInt()
+        top.addView(icon, LinearLayout.LayoutParams(iconPx, iconPx))
+        lineView.text = line
+        lineView.textSize = 8.5f
+        lineView.includeFontPadding = false
+        lineView.maxLines = 2
+        lineView.ellipsize = TextUtils.TruncateAt.END
+        lineView.setTextColor(Pal.MUTED)
+        val lineParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lineParams.marginStart = (5 * density).roundToInt()
+        top.addView(lineView, lineParams)
+        addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        nameView.text = name
+        nameView.textSize = 9.5f
+        nameView.includeFontPadding = false
+        nameView.maxLines = 1
+        nameView.ellipsize = TextUtils.TruncateAt.END
+        nameView.typeface = Typeface.DEFAULT_BOLD
+        addView(nameView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        setChosen(false)
+    }
+
+    fun setChosen(on: Boolean) {
+        chosen = on
+        background = PolyDrawable(
+            if (on) Accent.a(70) else Color.argb(190, 22, 12, 16),
+            if (on) Pal.CRIMSON_LIGHT else Color.argb(64, 255, 255, 255),
+            if (on) 1.5f * density else density,
+            cutPoints(wDp, hDp, 0f, 8f, 0f, 8f),
+            wDp,
+            hDp
+        )
+        icon.tint = if (on) Color.WHITE else Pal.CRIMSON_LIGHT
+        nameView.setTextColor(if (on) Color.WHITE else Pal.TEXT)
+        contentDescription = nameView.text.toString() + if (on) ", selected" else ""
+    }
+
+    /** A short grow-and-settle when this card has just been chosen. */
+    fun pulse() {
+        animate().cancel()
+        scaleX = 1f
+        scaleY = 1f
+        animate().scaleX(1.08f).scaleY(1.08f).setStartDelay(0L).setDuration(110L).withEndAction {
+            animate().scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(190L).start()
+        }.start()
     }
 }

@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
+import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.DisplayMetrics
@@ -85,20 +86,19 @@ class ScreenRecorderService : Service() {
 
     private fun obtainProjection(resultCode: Int, data: Intent): Pair<IntArray, Int> {
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = manager.getMediaProjection(resultCode, data) ?: error("Screen capture permission was not granted")
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-        return intArrayOf(metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1)) to metrics.densityDpi
-    }
-
-    private fun registerProjectionStop() {
-        projection?.registerCallback(object : MediaProjection.Callback() {
+        val granted = manager.getMediaProjection(resultCode, data) ?: error("Screen capture permission was not granted")
+        projection = granted
+        // Android 14 and newer throw if a virtual display is created before a callback is registered.
+        granted.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 stopRecording()
                 stopSelf()
             }
         }, handler)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+        return intArrayOf(metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1)) to metrics.densityDpi
     }
 
     private fun beginRecording(resultCode: Int, data: Intent) {
@@ -120,8 +120,8 @@ class ScreenRecorderService : Service() {
             "GameCore screen recorder", width, height, density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, media.surface, null, handler
         )
-        registerProjectionStop()
         media.start()
+        recordingSince = SystemClock.elapsedRealtime()
     }
 
     private fun beginScreenshot(resultCode: Int, data: Intent) {
@@ -129,11 +129,6 @@ class ScreenRecorderService : Service() {
         val width = size[0]; val height = size[1]
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader = reader
-        display = projection!!.createVirtualDisplay(
-            "GameCore screenshot", width, height, density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, handler
-        )
-        registerProjectionStop()
         reader.setOnImageAvailableListener({ source ->
             val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
@@ -159,6 +154,14 @@ class ScreenRecorderService : Service() {
                 stopSelf()
             }
         }, handler)
+        // Wait a moment so the consent dialog has left the screen and is not in the picture.
+        handler.postDelayed({
+            if (imageReader !== reader) return@postDelayed
+            display = projection?.createVirtualDisplay(
+                "GameCore screenshot", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, handler
+            )
+        }, CAPTURE_DELAY_MS)
         handler.postDelayed({
             if (imageReader === reader) {
                 // Some protected or secure app surfaces may intentionally produce a blank capture.
@@ -166,7 +169,7 @@ class ScreenRecorderService : Service() {
                 stopRecording()
                 stopSelf()
             }
-        }, 5000)
+        }, CAPTURE_DELAY_MS + 5000)
     }
 
     private fun createOutput(isVideo: Boolean): Uri {
@@ -183,6 +186,7 @@ class ScreenRecorderService : Service() {
     }
 
     private fun stopRecording() {
+        recordingSince = 0L
         runCatching { recorder?.stop() }
         runCatching { display?.release() }
         runCatching { recorder?.reset(); recorder?.release() }
@@ -217,6 +221,12 @@ class ScreenRecorderService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         private const val CHANNEL = "gamecore_capture"
+        private const val CAPTURE_DELAY_MS = 450L
+
+        /** elapsedRealtime when a recording started, 0 when none is running. The overlay shows it. */
+        @Volatile
+        var recordingSince: Long = 0L
+            private set
         private const val NOTIFICATION_ID = 7303
         private const val RESULT_CANCELED = 0
         private const val RESULT_OK = -1

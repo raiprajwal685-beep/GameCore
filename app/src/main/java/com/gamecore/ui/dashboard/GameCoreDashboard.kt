@@ -1,10 +1,10 @@
 package com.gamecore.ui.dashboard
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,41 +43,24 @@ private val GcBright = Color(0xFFFF6B7D)
 private val GcText = Color(0xFFF4EEF0)
 private val GcMuted = Color(0xFFB9AEB2)
 
-private data class DashboardMode(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val cpu: Int,
-    val gpu: Int,
-    val fan: Int,
-    val root: Boolean
-)
-
-private val dashboardModes = listOf(
-    DashboardMode("overclock", "Overclock", "Clocks pushed past stock", 5, 5, 4, true),
-    DashboardMode("diablo", "Diablo", "Everything maxed, thermal guard on", 5, 5, 5, true),
-    DashboardMode("performance", "Performance", "High clocks, built to last", 4, 4, 3, false),
-    DashboardMode("standard", "Standard", "Balanced for everyday play", 3, 3, 2, false),
-    DashboardMode("powersaver", "Power Saver", "Lower clocks, longer sessions", 2, 2, 1, false),
-    DashboardMode("ultrasaver", "Ultra Power Saver", "Minimum clocks, maximum battery", 1, 1, 1, false)
-)
-
-private fun GameMode.dashboardId(): String = when (this) {
-    GameMode.OVERCLOCK -> "overclock"
-    GameMode.DIABLO -> "diablo"
-    GameMode.PERFORMANCE -> "performance"
-    GameMode.STANDARD -> "standard"
-    GameMode.POWER_SAVER -> "powersaver"
-    GameMode.ULTRA_POWER_SAVER -> "ultrasaver"
+/** Same colours as the in-game overlay, so a mode looks the same in both places. */
+private fun GameMode.tint(): Color = when (this) {
+    GameMode.OVERCLOCK -> Color(0xFFFF4558)
+    GameMode.DIABLO -> Color(0xFFFF7A1A)
+    GameMode.PERFORMANCE -> Color(0xFFFFC41F)
+    GameMode.STANDARD -> Color(0xFF3D8BFF)
+    GameMode.POWER_SAVER -> Color(0xFF2ED573)
+    GameMode.ULTRA_POWER_SAVER -> Color(0xFF19D3C5)
 }
 
-private fun gameModeFor(id: String): GameMode = when (id) {
-    "overclock" -> GameMode.OVERCLOCK
-    "diablo" -> GameMode.DIABLO
-    "performance" -> GameMode.PERFORMANCE
-    "powersaver" -> GameMode.POWER_SAVER
-    "ultrasaver" -> GameMode.ULTRA_POWER_SAVER
-    else -> GameMode.STANDARD
+/** Plain statement of what each mode asks Android for. Overclock and Diablo do not touch clocks. */
+private fun GameMode.note(): String = when (this) {
+    GameMode.OVERCLOCK -> "Asks Android's Game Mode for performance. Clocks are not changed."
+    GameMode.DIABLO -> "Same Game Mode performance request as Overclock."
+    GameMode.PERFORMANCE -> "Asks Android's Game Mode for performance."
+    GameMode.STANDARD -> "System default, nothing is requested."
+    GameMode.POWER_SAVER -> "Asks Android's Game Mode to save battery."
+    GameMode.ULTRA_POWER_SAVER -> "Same battery request as Power Saver."
 }
 
 /**
@@ -84,8 +68,9 @@ private fun gameModeFor(id: String): GameMode = when (id) {
  *
  * [liveStatus] maps PING / TEMP / CPU / GPU to display text; anything missing shows a dash so an
  * unavailable reading is never invented. [overlayOn] is the real state of the overlay service.
- * [currentMode] and [onModeChange] are controlled by the caller so the dashboard and the in-game
- * overlay always show the same saved mode.
+ * [currentMode] is the saved mode. It is read-only here: the mode is changed from the in-game
+ * overlay. [gameDetails] holds the real package data of the selected game; the caller loads it
+ * when [onGameSelected] reports a new selection.
  */
 @Composable
 fun GameCoreDashboard(
@@ -100,14 +85,17 @@ fun GameCoreDashboard(
     overlayOn: Boolean = false,
     liveStatus: Map<String, String> = emptyMap(),
     currentMode: GameMode = GameMode.STANDARD,
-    onModeChange: (GameMode) -> Unit = {}
+    gameDetails: GameDetails? = null,
+    hasUsageAccess: Boolean = false,
+    onGameSelected: (String?) -> Unit = {}
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
-    // The caller owns the mode (it is saved, and the in-game overlay can change it too).
-    val selectedModeId = currentMode.dashboardId()
-    var modePanelOpen by remember { mutableStateOf(false) }
-    val selectedMode = dashboardModes.first { it.id == selectedModeId }
+    val hasGame = games.getOrNull(selectedGame) != null || activeGame != null
     val selectedGameName = games.getOrNull(selectedGame) ?: activeGame ?: "NO GAME SELECTED"
+    // The caller loads the details of whatever is selected.
+    LaunchedEffect(selectedGame, games) { onGameSelected(games.getOrNull(selectedGame)) }
+    // The tint follows the saved mode and fades to the new one when the overlay changes it.
+    val modeTint by animateColorAsState(currentMode.tint(), tween(520), label = "modeTint")
 
     BoxWithConstraints(Modifier.fillMaxSize().background(GcBg)) {
         val scale = minOf(maxWidth / 960f, maxHeight / 432f)
@@ -238,31 +226,17 @@ fun GameCoreDashboard(
             }
         }
 
-        // Centre mode emblem, intentionally leaves the middle visually open.
-        Box(
-            Modifier.align(Alignment.Center).offset(x = u(-18), y = u(-10))
-                .size(u(264)).clip(OctagonShape)
-                .background(Brush.radialGradient(listOf(Color(0x553D0A1C), Color(0x11170A10), Color.Transparent)))
-                .border(1.dp, GcCrimson.copy(alpha = .45f), OctagonShape)
-                .clickable { modePanelOpen = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("ACTIVE PROFILE", color = GcBright, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (2 * scale.value).sp)
-                Spacer(Modifier.height(u(7)))
-                Text(selectedMode.title.uppercase(), color = GcText, fontSize = (22 * scale.value).sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, letterSpacing = (1.1 * scale.value).sp)
-                Spacer(Modifier.height(u(6)))
-                Text(selectedMode.subtitle, color = GcMuted, fontSize = (9 * scale.value).sp)
-                Spacer(Modifier.height(u(13)))
-                Row(horizontalArrangement = Arrangement.spacedBy(u(18))) {
-                    ModePips("CPU", selectedMode.cpu, scale.value)
-                    ModePips("GPU", selectedMode.gpu, scale.value)
-                    ModePips("FAN", selectedMode.fan, scale.value)
-                }
-                Spacer(Modifier.height(u(10)))
-                Text("TAP TO CHANGE MODE  ⌄", color = GcBright, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.2 * scale.value).sp)
-            }
-        }
+        // Centre: the real details of the selected game, and the saved mode (changed in the overlay).
+        GameDetailsCard(
+            name = selectedGameName,
+            hasGame = hasGame,
+            details = gameDetails,
+            hasUsageAccess = hasUsageAccess,
+            mode = currentMode,
+            tint = modeTint,
+            scale = scale.value,
+            modifier = Modifier.align(Alignment.Center).offset(x = u(-18), y = u(-4)).width(u(300))
+        )
 
         // Right selected game and launch action.
         Column(
@@ -271,7 +245,7 @@ fun GameCoreDashboard(
         ) {
             Text("SELECTED GAME", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (2 * scale.value).sp)
             Text(selectedGameName, color = GcText, fontSize = (22 * scale.value).sp, lineHeight = (26 * scale.value).sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("${selectedMode.title} mode", color = GcMuted, fontSize = (11 * scale.value).sp)
+            Text("${currentMode.label} mode", color = modeTint, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(u(13)))
             Box(
                 Modifier.width(u(194)).height(u(49)).shadow(u(12), CutCornerShapeSmall)
@@ -311,53 +285,6 @@ fun GameCoreDashboard(
         ) {
             Text("↶  SYSTEM SETTINGS RESTORE ON EXIT", color = GcMuted, fontSize = (9 * scale.value).sp, letterSpacing = (.6 * scale.value).sp)
         }
-
-        // Anchored six-profile selector, with outside-tap dismissal.
-        AnimatedVisibility(
-            visible = modePanelOpen,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)).clickable { modePanelOpen = false })
-                Column(
-                    Modifier.align(Alignment.Center).width(u(360)).clip(CutCornerShapeLarge)
-                        .background(Brush.linearGradient(listOf(Color(0xE62B111B), Color(0xE615090F), Color(0xF01B0710))))
-                        .border(1.dp, GcBright.copy(alpha = .7f), CutCornerShapeLarge)
-                        .padding(u(14)),
-                    verticalArrangement = Arrangement.spacedBy(u(10))
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("SELECT MODE", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (2 * scale.value).sp)
-                        Text("6 PROFILES", color = GcMuted, fontSize = (9 * scale.value).sp, letterSpacing = (1 * scale.value).sp)
-                    }
-                    dashboardModes.chunked(3).forEach { rowModes ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(u(8))) {
-                            rowModes.forEach { mode ->
-                                val selected = mode.id == selectedModeId
-                                Column(
-                                    Modifier.weight(1f).height(u(78))
-                                        .clip(CutCornerShapeSmall)
-                                        .background(if (selected) Brush.linearGradient(listOf(Color(0xA8FF4D63), Color(0xB5220A14))) else Brush.linearGradient(listOf(Color(0x442A2024), Color(0x88200D14))))
-                                        .border(1.dp, if (selected) GcBright else Color.White.copy(alpha = .18f), CutCornerShapeSmall)
-                                        .clickable {
-                                            modePanelOpen = false
-                                            onModeChange(gameModeFor(mode.id))
-                                        }
-                                        .padding(u(5)),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(if (mode.root) "ROOT" else "PROFILE", color = if (mode.root) GcBright else GcMuted, fontSize = (7 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (.8 * scale.value).sp)
-                                    Text(mode.title.uppercase(), color = GcText, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, maxLines = 2, lineHeight = (11 * scale.value).sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -370,15 +297,92 @@ private fun SectionEyebrow(text: String, scale: Float) {
 }
 
 @Composable
-private fun ModePips(label: String, count: Int, scale: Float) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = GcMuted, fontSize = (8 * scale).sp, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            repeat(5) { index ->
-                Box(Modifier.width((8 * scale).dp).height((4 * scale).dp).clip(RoundedCornerShape(2.dp))
-                    .background(if (index < count) GcBright else Color.White.copy(alpha = .16f)))
+private fun GameDetailsCard(
+    name: String,
+    hasGame: Boolean,
+    details: GameDetails?,
+    hasUsageAccess: Boolean,
+    mode: GameMode,
+    tint: Color,
+    scale: Float,
+    modifier: Modifier
+) {
+    fun u(value: Int): Dp = (value * scale).dp
+    Column(
+        modifier
+            .clip(CutCornerShapeLarge)
+            .background(Brush.linearGradient(listOf(Color(0x55200D15), Color(0x30140A10), Color(0x33180812))))
+            .border(1.dp, tint.copy(alpha = .75f), CutCornerShapeLarge)
+            .padding(horizontal = u(16), vertical = u(13))
+    ) {
+        SectionEyebrow("GAME DETAILS", scale)
+        Spacer(Modifier.height(u(9)))
+        if (!hasGame) {
+            Text("No game selected", color = GcText, fontSize = (15 * scale).sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(u(4)))
+            Text("Open Library to scan your apps, then pick a game on the left.", color = GcMuted, fontSize = (10 * scale).sp)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val icon = details?.icon
+                if (icon != null) {
+                    Image(
+                        icon.asImageBitmap(),
+                        contentDescription = "$name icon",
+                        modifier = Modifier.size(u(42)).clip(RoundedCornerShape(u(9)))
+                    )
+                } else {
+                    Box(
+                        Modifier.size(u(42)).clip(OctagonShape).background(Brush.linearGradient(listOf(Color(0xFF8F1D3C), Color(0xFF260A16)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(name.take(1).uppercase(), color = Color.White, fontSize = (17 * scale).sp, fontWeight = FontWeight.Black)
+                    }
+                }
+                Spacer(Modifier.width(u(11)))
+                Column(Modifier.weight(1f)) {
+                    Text(name, color = GcText, fontSize = (16 * scale).sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(details?.packageName ?: "", color = GcMuted, fontSize = (9 * scale).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(u(11)))
+            val usedAt = details?.lastUsedAt
+            val lastPlayed = when {
+                !hasUsageAccess -> "Needs Usage Access"
+                usedAt == null -> "—"
+                else -> formatLastUsed(usedAt)
+            }
+            val fields = listOf(
+                "VERSION" to (details?.versionName ?: "—"),
+                "TARGET" to (details?.targetSdk?.let { "API $it" } ?: "—"),
+                "APK SIZE" to formatApkSize(details?.apkSizeBytes),
+                "INSTALLED" to formatDate(details?.installedAt),
+                "UPDATED" to formatDate(details?.updatedAt),
+                "LAST PLAYED" to lastPlayed
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(u(7))) {
+                fields.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(u(10))) {
+                        pair.forEach { (label, value) ->
+                            Column(Modifier.weight(1f)) {
+                                Text(label, color = GcMuted, fontSize = (8 * scale).sp, letterSpacing = (1.1 * scale).sp)
+                                Text(value, color = GcText, fontSize = (12 * scale).sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
             }
         }
+        Spacer(Modifier.height(u(11)))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .12f)))
+        Spacer(Modifier.height(u(9)))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(7))) {
+            Box(Modifier.size(u(8)).clip(RoundedCornerShape(50)).background(tint))
+            Text("MODE", color = GcMuted, fontSize = (9 * scale).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.6 * scale).sp)
+            Text(mode.label.uppercase(), color = tint, fontSize = (13 * scale).sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, letterSpacing = (1 * scale).sp)
+        }
+        Spacer(Modifier.height(u(3)))
+        Text(mode.note(), color = GcMuted, fontSize = (9 * scale).sp)
+        Text("Change it from the in-game overlay.", color = GcMuted.copy(alpha = .75f), fontSize = (9 * scale).sp)
     }
 }
 

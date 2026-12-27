@@ -70,6 +70,8 @@ fun DashboardScreen() {
     var liveStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val gameSettings = remember { GameCoreSettings(context) }
     var savedMode by remember { mutableStateOf(gameSettings.load().selectedMode) }
+    var selectedGameLabel by remember { mutableStateOf<String?>(null) }
+    var gameDetails by remember { mutableStateOf<GameDetails?>(null) }
 
     fun scanApps() {
         scope.launch {
@@ -106,7 +108,7 @@ fun DashboardScreen() {
         }
         while (true) {
             overlayOn = GameOverlayService.running
-            // The in-game overlay can change the mode too; follow the saved value.
+            // The mode is changed from the in-game overlay; the dashboard only shows the saved value.
             savedMode = gameSettings.load().selectedMode
             delay(1_000L)
         }
@@ -125,6 +127,12 @@ fun DashboardScreen() {
             foregroundPackage = withContext(Dispatchers.IO) { foregroundTracker.currentForegroundPackage() }
             delay(1_250L)
         } else foregroundPackage = null
+    }
+    // Real package details of the game picked on the dashboard; reloaded when the screen comes back.
+    LaunchedEffect(selectedGameLabel, apps, usageAccess, resumed) {
+        if (!resumed) return@LaunchedEffect
+        val app = apps.firstOrNull { it.category == AppCategory.GAME && it.label == selectedGameLabel }
+        gameDetails = if (app == null) null else withContext(Dispatchers.IO) { loadGameDetails(context, app, usageAccess) }
     }
     val gameCount = remember(apps) { apps.count { it.category == AppCategory.GAME } }
     val visibleApps = remember(apps, selectedFilter) { apps.filter { selectedFilter.category == null || it.category == selectedFilter.category } }
@@ -154,10 +162,9 @@ fun DashboardScreen() {
             onShizuku = { shizukuOpen = true },
             onBooster = { boosterOpen = true },
             currentMode = savedMode,
-            onModeChange = { picked ->
-                savedMode = picked
-                gameSettings.save(gameSettings.load().copy(selectedMode = picked))
-            },
+            gameDetails = gameDetails,
+            hasUsageAccess = usageAccess,
+            onGameSelected = { selectedGameLabel = it },
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {

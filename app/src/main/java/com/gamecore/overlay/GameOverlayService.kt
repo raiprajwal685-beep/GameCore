@@ -1,5 +1,8 @@
 package com.gamecore.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,10 +15,13 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableStringBuilder
@@ -30,12 +36,17 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.gamecore.booster.BoosterEngine
+import com.gamecore.booster.PingProbe
 import com.gamecore.capture.CaptureActivity
+import com.gamecore.capture.ScreenRecorderService
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.GameMode
@@ -68,8 +79,29 @@ class GameOverlayService : Service() {
 
     private var compactTab = CompactTab.MONITOR
     private var drawerExpanded = false
-    private var counter = 0
-    private var stopwatchStart = 0L
+    private val tools = ToolState()
+    private var hudView: TextView? = null
+    private var pingBusy = false
+    private val pingWorker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    // Mode colours and animation bookkeeping, see the Accent section.
+    private val modeCards = HashMap<GameMode, FeatureCard>()
+    private val chevrons = ArrayList<ChevronPanelDrawable>()
+    private val accentViews = ArrayList<() -> Unit>()
+    private val introKits = HashMap<View, IntroKit>()
+    private var shownMode: GameMode? = null
+    private var currentTone: Tone = modeTone(GameMode.STANDARD)
+    private var transitioning = false
+    private var entranceOn = true
+    private var sweeper: ValueAnimator? = null
+    private var morpher: ValueAnimator? = null
+
+    /** Views that pop in one after another when a Core panel slides in. */
+    private class IntroKit {
+        val pop = ArrayList<View>()
+        val gauges = ArrayList<ReadoutGauge>()
+        val wedges = ArrayList<WedgeSlider>()
+    }
 
     private lateinit var booster: BoosterEngine
     private lateinit var tracker: ForegroundAppTracker
@@ -95,19 +127,26 @@ class GameOverlayService : Service() {
         LEVELS("Levels", OverlayIcons.LEVELS)
     }
 
-    private enum class Tool(val label: String, val icon: String, val primary: Boolean) {
-        SCREENSHOT("Screenshot", OverlayIcons.SCREENSHOT, true),
-        RECORD("Record", OverlayIcons.RECORD, true),
-        TIMER("Timer", OverlayIcons.TIMER, false),
-        COUNTER("Counter", OverlayIcons.COUNTER, false),
-        STOPWATCH("Stopwatch", OverlayIcons.STOPWATCH, false),
-        BOOST("Boost", OverlayIcons.BOOST, false)
+    private enum class Tool(val label: String, val short: String, val icon: String, val primary: Boolean) {
+        SCREENSHOT("Screenshot", "Screenshot", OverlayIcons.SCREENSHOT, true),
+        RECORD("Record", "Record", OverlayIcons.RECORD, true),
+        TIMER("Timer", "Timer", OverlayIcons.TIMER, false),
+        COUNTER("Counter", "Counter", OverlayIcons.COUNTER, false),
+        STOPWATCH("Stopwatch", "Stopwatch", OverlayIcons.STOPWATCH, false),
+        BOOST("Boost", "Boost", OverlayIcons.BOOST, false),
+        PING("Ping", "Ping", OverlayIcons.PING, false),
+        FLASH("Flashlight", "Torch", OverlayIcons.FLASH, false),
+        ROTATION("Rotation lock", "Rotation", OverlayIcons.ROTATE, false),
+        MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false)
     }
+
+    /** The six tools the Compact, X Mode and Nostalgia layouts have room for. Core shows them all. */
+    private val classicTools = listOf(Tool.SCREENSHOT, Tool.RECORD, Tool.TIMER, Tool.COUNTER, Tool.STOPWATCH, Tool.BOOST)
 
     private enum class Toggle(val label: String, val short: String, val icon: String) {
         DND("Do not disturb", "DND", OverlayIcons.DND),
         VIBRATION("Vibration", "Vibration", OverlayIcons.VIBRATION),
-        POPUPS("Small popups", "Popups", OverlayIcons.POPUPS)
+        MUTE("Mute audio", "Mute", OverlayIcons.MUTE)
     }
 
     private enum class Level(val label: String, val icon: String) {
@@ -125,8 +164,10 @@ class GameOverlayService : Service() {
         }
 
     private fun collapse() {
-        panelsOpen = false
-        render()
+        transition {
+            panelsOpen = false
+            render()
+        }
     }
 
     private fun expand() {
@@ -159,6 +200,10 @@ class GameOverlayService : Service() {
         controls = OverlayControls(this)
         booster = BoosterEngine(this)
         tracker = ForegroundAppTracker(this)
+        val saved = GameCoreSettings(this).load().selectedMode
+        shownMode = saved
+        currentTone = modeTone(saved)
+        Accent.set(currentTone)
         running = true
     }
 
@@ -192,9 +237,11 @@ class GameOverlayService : Service() {
 
     // Window management -----------------------------------------------------------------------
 
-    private fun render() {
+    private fun render(animate: Boolean = true) {
+        entranceOn = animate && animationsOn()
         clearWindows()
         snap = controls.snapshot()
+        syncMode()
         if (!panelsOpen) {
             addTrigger()
         } else {
@@ -205,12 +252,13 @@ class GameOverlayService : Service() {
                 Overlay.NOSTALGIA -> addWindow(buildNostalgia(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 0, false)
             }
         }
+        updateHud()
         startTicker()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (roots.isNotEmpty() && !ending && !destroyed) render()
+        if (roots.isNotEmpty() && !ending && !destroyed) render(animate = false)
     }
 
     private fun startTicker() {
@@ -222,6 +270,12 @@ class GameOverlayService : Service() {
         for (view in roots) runCatching { windows.removeView(view) }
         roots.clear()
         refreshers.clear()
+        accentViews.clear()
+        modeCards.clear()
+        chevrons.clear()
+        introKits.clear()
+        sweeper?.cancel()
+        sweeper = null
         picker = null
     }
 
@@ -264,31 +318,50 @@ class GameOverlayService : Service() {
         }
         if (touch != null) view.setOnTouchListener(touch(lp)) else if (draggable) view.setOnTouchListener(dragListener(lp))
         val added = runCatching { windows.addView(view, lp) }
-        if (added.isSuccess) roots.add(view)
+        if (added.isSuccess) {
+            roots.add(view)
+            if (entranceOn) enter(view)
+        }
     }
 
-    // The slim trigger -------------------------------------------------------------------------
+    // The trigger: one thin line ------------------------------------------------------------------
 
     private fun addTrigger() {
         val drawable = TriggerDrawable(dpf(1f))
         val view = fixedFrame(TRIGGER_W, TRIGGER_H)
         view.background = drawable
+        view.tag = TAG_TRIGGER
         view.contentDescription = "Open the GameCore overlay"
         val metrics = resources.displayMetrics
-        val w = dp(TRIGGER_W)
-        val h = dp(TRIGGER_H)
-        val maxX = (metrics.widthPixels - w).coerceAtLeast(0)
-        val maxY = (metrics.heightPixels - h).coerceAtLeast(0)
+        val maxX = (metrics.widthPixels - dp(TRIGGER_W)).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - dp(TRIGGER_H)).coerceAtLeast(0)
         val savedX = prefs.getInt(KEY_TRIGGER_X, -1)
         val savedY = prefs.getInt(KEY_TRIGGER_Y, -1)
         val x = if (savedX >= 0) savedX.coerceIn(0, maxX) else 0
         val y = if (savedY >= 0) savedY.coerceIn(0, maxY) else maxY / 2
-        drawable.pointsRight = x + w / 2 < metrics.widthPixels / 2
-        addWindow(view, Gravity.TOP or Gravity.START, x, y, false, touch = { lp -> triggerTouch(lp, drawable) })
+        addWindow(view, Gravity.TOP or Gravity.START, x, y, false, touch = { lp ->
+            tapOrDrag(lp, KEY_TRIGGER_X, KEY_TRIGGER_Y) { handler.post { expand() } }
+        })
+        // The line glows for a moment so it is easy to spot where it landed.
+        if (animationsOn()) {
+            ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+                duration = 1100L
+                addUpdateListener { drawable.pulse = it.animatedValue as Float }
+                start()
+            }
+        }
     }
 
-    /** A tap opens the overlay, a drag moves the trigger anywhere and remembers the spot. */
-    private fun triggerTouch(lp: WindowManager.LayoutParams, drawable: TriggerDrawable): View.OnTouchListener {
+    /**
+     * A tap runs [onTap]; a drag past the touch slop moves the window, keeps it on screen and
+     * remembers the spot under [keyX] and [keyY].
+     */
+    private fun tapOrDrag(
+        lp: WindowManager.LayoutParams,
+        keyX: String,
+        keyY: String,
+        onTap: (() -> Unit)?
+    ): View.OnTouchListener {
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -318,12 +391,7 @@ class GameOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (moved) {
-                        prefs.edit().putInt(KEY_TRIGGER_X, lp.x).putInt(KEY_TRIGGER_Y, lp.y).apply()
-                        drawable.pointsRight = lp.x + view.width / 2 < resources.displayMetrics.widthPixels / 2
-                    } else {
-                        handler.post { expand() }
-                    }
+                    if (moved) prefs.edit().putInt(keyX, lp.x).putInt(keyY, lp.y).apply() else onTap?.invoke()
                     true
                 }
                 else -> true
@@ -366,48 +434,117 @@ class GameOverlayService : Service() {
 
     private fun tick() {
         snap = controls.snapshot()
-        for (refresh in refreshers.toList()) runCatching { refresh() }
+        syncMode()
+        runRefreshers()
         watchSession()
+    }
+
+    private fun runRefreshers() {
+        for (refresh in refreshers.toList()) runCatching { refresh() }
+    }
+
+    /** Like [live], and also re-run while the accent colour morphs so baked colours follow it. */
+    private fun themed(block: () -> Unit) {
+        block()
+        accentViews.add(block)
+        refreshers.add(block)
     }
 
     // Actions ---------------------------------------------------------------------------------
 
+    private fun now(): Long = SystemClock.elapsedRealtime()
+
     private fun isOn(toggle: Toggle): Boolean = when (toggle) {
         Toggle.DND -> controls.isDnd()
         Toggle.VIBRATION -> controls.isVibrate()
-        Toggle.POPUPS -> controls.popupsEnabled()
+        Toggle.MUTE -> controls.isMuted()
     }
 
     private fun flip(toggle: Toggle) {
         when (toggle) {
             Toggle.DND -> controls.toggleDnd()
             Toggle.VIBRATION -> controls.toggleVibrate()
-            Toggle.POPUPS -> controls.togglePopups()
+            Toggle.MUTE -> controls.toggleMute()
         }
         handler.postDelayed({ tick() }, 300L)
     }
 
+    /** Whether a tool is doing something right now; the tiles light up from this. */
+    private fun toolActive(tool: Tool): Boolean = when (tool) {
+        Tool.TIMER -> tools.timerRunning()
+        Tool.STOPWATCH -> tools.watchRunning()
+        Tool.COUNTER -> tools.counterVisible()
+        Tool.RECORD -> ScreenRecorderService.recordingSince != 0L
+        Tool.PING -> tools.pingOn
+        Tool.FLASH -> controls.isTorchOn()
+        Tool.ROTATION -> controls.isRotationLocked()
+        Tool.MAX_BRIGHT -> controls.isMaxBrightness()
+        Tool.SCREENSHOT, Tool.BOOST -> false
+    }
+
     private fun onTool(tool: Tool) {
         when (tool) {
-            Tool.COUNTER -> {
-                counter += 1
-                toast("Counter: $counter")
-            }
+            Tool.COUNTER -> tools.count()
             Tool.STOPWATCH -> {
-                if (stopwatchStart == 0L) {
-                    stopwatchStart = SystemClock.elapsedRealtime()
-                    toast("Stopwatch started")
+                tools.toggleWatch(now())
+                toast(if (tools.watchRunning()) "Stopwatch started" else "Stopped at ${ToolState.watch(tools.watchTime(now()))}")
+            }
+            Tool.TIMER -> showTimerPicker()
+            Tool.SCREENSHOT -> capture(screenshot = true)
+            Tool.RECORD -> if (ScreenRecorderService.recordingSince != 0L) stopRecording() else capture(screenshot = false)
+            Tool.BOOST -> boostNow()
+            Tool.PING -> togglePing()
+            Tool.FLASH -> when {
+                !controls.hasTorch() -> toast("This phone has no flashlight")
+                !controls.toggleTorch() -> toast("The flashlight is in use by another app")
+            }
+            Tool.ROTATION -> {
+                if (controls.toggleRotationLock()) {
+                    toast(if (controls.isRotationLocked()) "Rotation locked" else "Auto-rotate is back on")
                 } else {
-                    val seconds = (SystemClock.elapsedRealtime() - stopwatchStart) / 1000L
-                    stopwatchStart = 0L
-                    toast(String.format(Locale.US, "Stopwatch: %02d:%02d", seconds / 60L, seconds % 60L))
+                    toast("Allow GameCore to modify system settings, then tap again")
                 }
             }
-            Tool.SCREENSHOT -> openCapture(screenshot = true)
-            Tool.RECORD -> openCapture(screenshot = false)
-            Tool.BOOST -> boostNow()
-            Tool.TIMER -> toast("Timer is not available yet")
+            Tool.MAX_BRIGHT -> {
+                if (controls.toggleMaxBrightness()) {
+                    toast(if (controls.isMaxBrightness()) "Brightness at maximum" else "Brightness restored")
+                } else {
+                    toast("Allow GameCore to modify system settings, then tap again")
+                }
+            }
         }
+        afterTool()
+    }
+
+    /** Long press: reset or cancel what the tool is running. Returns true when it did something. */
+    private fun onToolHold(tool: Tool): Boolean {
+        val done = when (tool) {
+            Tool.COUNTER -> {
+                tools.resetCounter()
+                toast("Counter reset")
+                true
+            }
+            Tool.STOPWATCH -> {
+                tools.resetWatch()
+                toast("Stopwatch reset")
+                true
+            }
+            Tool.TIMER -> {
+                if (tools.timerRunning()) {
+                    tools.cancelTimer()
+                    toast("Timer cancelled")
+                }
+                tools.timerRunning().not()
+            }
+            else -> false
+        }
+        if (done) afterTool()
+        return done
+    }
+
+    private fun afterTool() {
+        updateHud()
+        handler.postDelayed({ runRefreshers() }, 150L)
     }
 
     private fun toast(message: String, long: Boolean = false) {
@@ -415,11 +552,178 @@ class GameOverlayService : Service() {
         Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
+    /** Panels would end up in the picture, so they tuck away first, then Android's consent screen opens. */
+    private fun capture(screenshot: Boolean) {
+        val wasOpen = panelsOpen
+        if (wasOpen) collapse()
+        handler.postDelayed({ openCapture(screenshot) }, if (wasOpen) 320L else 0L)
+    }
+
     private fun openCapture(screenshot: Boolean) {
         val capture = Intent(this, CaptureActivity::class.java)
             .putExtra(CaptureActivity.EXTRA_SCREENSHOT, screenshot)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(capture) }.onFailure { toast("Could not open screen capture") }
+    }
+
+    private fun stopRecording() {
+        val stop = Intent(this, ScreenRecorderService::class.java).setAction(ScreenRecorderService.ACTION_STOP)
+        runCatching { startService(stop) }.onFailure { toast("Could not stop the recording") }
+        toast("Recording saved to Movies/GameCore")
+    }
+
+    // Ping: TCP connect time to 1.1.1.1, measured every few seconds while the tool is on ------------
+
+    private val pingTick = object : Runnable {
+        override fun run() {
+            if (!tools.pingOn || destroyed) return
+            if (!pingBusy) {
+                pingBusy = true
+                pingWorker.execute {
+                    val ms = PingProbe.measureMs()
+                    handler.post {
+                        pingBusy = false
+                        if (tools.pingOn && !destroyed) {
+                            tools.setPing(ms)
+                            updateHud()
+                        }
+                    }
+                }
+            }
+            handler.postDelayed(this, PING_MS)
+        }
+    }
+
+    private fun togglePing() {
+        handler.removeCallbacks(pingTick)
+        if (tools.togglePing()) {
+            toast("Ping is on (TCP connect to 1.1.1.1)")
+            pingTick.run()
+        } else {
+            toast("Ping is off")
+        }
+    }
+
+    // Timer ----------------------------------------------------------------------------------------
+
+    private fun showTimerPicker() {
+        if (picker != null) {
+            dismissPicker()
+            return
+        }
+        val presets = listOf(1, 3, 5, 10, 15, 30)
+        val running = tools.timerRunning()
+        val w = 300
+        val h = 44 + 2 * 42 + (if (running) 40 else 0) + 10
+        val card = glassCard(w, h)
+        card.put(tv("TIMER", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 12, 200, 16)
+        presets.forEachIndexed { index, minutes ->
+            val button = chip("$minutes MIN", 88, 34, 10.5f)
+            button.isClickable = true
+            button.setOnClickListener {
+                dismissPicker()
+                tools.startTimer(minutes, now())
+                toast("Timer set for $minutes min")
+                afterTool()
+            }
+            card.put(button, 12 + (index % 3) * 94, 38 + (index / 3) * 42, 88, 34)
+        }
+        if (running) {
+            val cancel = chip("CANCEL TIMER", 276, 30, 10f)
+            cancel.isClickable = true
+            cancel.setOnClickListener {
+                dismissPicker()
+                tools.cancelTimer()
+                toast("Timer cancelled")
+                afterTool()
+            }
+            card.put(cancel, 12, 38 + 84 + 6, 276, 30)
+        }
+        showPopup(card)
+    }
+
+    private fun timerDone() {
+        toast("Timer finished", long = true)
+        runCatching {
+            val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 300L, 150L, 300L, 150L, 500L), -1))
+        }
+        runCatching {
+            RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))?.play()
+        }
+    }
+
+    // Floating readout for the running tools, kept on screen whatever layout is showing ------------
+
+    private val hudLoop = Runnable { updateHud() }
+
+    private fun updateHud() {
+        if (destroyed || ending) return
+        val clock = now()
+        if (tools.timerJustFinished(clock)) timerDone()
+        val lines = tools.lines(clock, ScreenRecorderService.recordingSince)
+        handler.removeCallbacks(hudLoop)
+        if (lines.isEmpty()) {
+            removeHud()
+            return
+        }
+        val view = hudView ?: createHud() ?: return
+        view.text = hudText(lines)
+        handler.postDelayed(hudLoop, if (tools.watchRunning()) 100L else 400L)
+    }
+
+    private fun createHud(): TextView? {
+        val view = TextView(this)
+        view.setTextColor(Color.WHITE)
+        view.textSize = 11.5f
+        view.includeFontPadding = false
+        view.setLineSpacing(dpf(2f), 1f)
+        view.minWidth = dp(84)
+        view.setPadding(dp(10), dp(6), dp(10), dp(6))
+        view.background = hudBackground()
+        view.contentDescription = "Running tools"
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.x = prefs.getInt(KEY_HUD_X, dp(120))
+        lp.y = prefs.getInt(KEY_HUD_Y, dp(10))
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+        }
+        view.setOnTouchListener(tapOrDrag(lp, KEY_HUD_X, KEY_HUD_Y, null))
+        if (runCatching { windows.addView(view, lp) }.isFailure) return null
+        hudView = view
+        return view
+    }
+
+    private fun hudBackground(): PolyDrawable = PolyDrawable(
+        Color.argb(222, 14, 7, 10), Accent.lightA(170), dpf(1f), cutPoints(100f, 40f, 6f, 0f, 6f, 0f), 100f, 40f
+    )
+
+    private fun removeHud() {
+        val view = hudView ?: return
+        hudView = null
+        runCatching { windows.removeView(view) }
+    }
+
+    private fun hudText(lines: List<HudLine>): CharSequence {
+        val sb = SpannableStringBuilder()
+        lines.forEachIndexed { index, line ->
+            if (index > 0) sb.append('\n')
+            val labelStart = sb.length
+            sb.append(line.label).append("  ")
+            sb.setSpan(ForegroundColorSpan(Accent.light), labelStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(StyleSpan(Typeface.BOLD), labelStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val valueStart = sb.length
+            sb.append(line.value)
+            sb.setSpan(ForegroundColorSpan(Color.WHITE), valueStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sb
     }
 
     // Booster session -------------------------------------------------------------------------
@@ -448,6 +752,176 @@ class GameOverlayService : Service() {
         }
     }
 
+    // Animations and mode colours ----------------------------------------------------------------
+
+    /** False when the person turned animations off in the system settings. */
+    private fun animationsOn(): Boolean =
+        runCatching { Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f }
+            .getOrDefault(true)
+
+    /**
+     * Entrance of a freshly added window. Core panels slide in from their edge and their contents pop
+     * in one after another; the trigger fades in; everything else fades and rises a little.
+     */
+    private fun enter(view: View) {
+        view.alpha = 0f
+        view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                v.removeOnLayoutChangeListener(this)
+                val width = (right - left).toFloat()
+                when (v.tag) {
+                    TAG_LEFT -> v.translationX = -width
+                    TAG_RIGHT -> v.translationX = width
+                    TAG_TRIGGER -> v.scaleY = 0.4f
+                    else -> v.translationY = dpf(12f)
+                }
+                v.animate().cancel()
+                v.animate()
+                    .alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(0L)
+                    .setDuration(if (v.tag == TAG_LEFT || v.tag == TAG_RIGHT) 380L else 240L)
+                    .setInterpolator(if (v.tag == TAG_LEFT || v.tag == TAG_RIGHT) OvershootInterpolator(0.6f) else DecelerateInterpolator())
+                    .start()
+                introKits[v]?.let { playIntro(it) }
+            }
+        })
+    }
+
+    /** The startup show: contents pop in one by one, readouts spin up, sliders fill, then a sweep runs down the band. */
+    private fun playIntro(kit: IntroKit) {
+        if (!animationsOn()) return
+        kit.pop.forEachIndexed { index, view ->
+            view.alpha = 0f
+            view.translationY = dpf(10f)
+            view.animate().cancel()
+            view.animate()
+                .alpha(1f).translationY(0f)
+                .setStartDelay(170L + index * 40L)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+        kit.gauges.forEachIndexed { index, gauge -> gauge.playIntro(240L + index * 140L) }
+        kit.wedges.forEach { it.playIntro(420L) }
+        handler.postDelayed({ if (!destroyed) sweepBands() }, 320L)
+    }
+
+    /** Slides the open panels or the layout out, then runs [next]. Taps are ignored meanwhile. */
+    private fun transition(next: () -> Unit) {
+        if (transitioning) return
+        val views = roots.toList()
+        if (views.isEmpty() || !animationsOn()) {
+            next()
+            return
+        }
+        transitioning = true
+        for (view in views) {
+            val shift = when (view.tag) {
+                TAG_LEFT -> -view.width.toFloat()
+                TAG_RIGHT -> view.width.toFloat()
+                else -> 0f
+            }
+            view.animate().cancel()
+            view.animate()
+                .alpha(0f).translationX(shift).translationY(if (shift == 0f) dpf(8f) else 0f)
+                .setStartDelay(0L)
+                .setDuration(EXIT_MS)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+        handler.postDelayed({
+            transitioning = false
+            if (!destroyed && !ending) next()
+        }, EXIT_MS + 30L)
+    }
+
+    /** Reads the saved mode; when it differs from the one on screen, plays the mode-change animation. */
+    private fun syncMode() {
+        val mode = GameCoreSettings(this).load().selectedMode
+        val before = shownMode
+        shownMode = mode
+        if (before != null && before != mode) celebrateMode(mode)
+    }
+
+    private fun celebrateMode(mode: GameMode) {
+        morphAccent(modeTone(mode))
+        modeCards[mode]?.pulse()
+        sweepBands()
+        // The other layouts bake the accent into many small drawables, so they are rebuilt with a fade.
+        if (roots.isNotEmpty() && panelsOpen && activeLayout() != Overlay.CORE) {
+            handler.post { transition { render() } }
+        }
+    }
+
+    /** Blends the accent colour from what is on screen now to [target] over about half a second. */
+    private fun morphAccent(target: Tone) {
+        val from = Tone(Accent.main, Accent.light, Accent.deep)
+        currentTone = target
+        val old = morpher
+        morpher = null
+        old?.cancel()
+        if (!animationsOn() || roots.isEmpty()) {
+            Accent.set(target)
+            recolor()
+            return
+        }
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = MORPH_MS
+        animator.interpolator = DecelerateInterpolator()
+        animator.addUpdateListener {
+            Accent.blend(from, target, it.animatedValue as Float)
+            recolor()
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (morpher !== animation) return
+                morpher = null
+                Accent.set(target)
+                recolor()
+                runRefreshers()
+            }
+        })
+        morpher = animator
+        animator.start()
+    }
+
+    /** Repaints everything that follows the accent. Cached view layers need an explicit invalidate each. */
+    private fun recolor() {
+        for (rebuild in accentViews.toList()) runCatching { rebuild() }
+        for (root in roots) invalidateTree(root)
+        hudView?.let {
+            it.background = hudBackground()
+            invalidateTree(it)
+        }
+    }
+
+    private fun invalidateTree(view: View) {
+        view.invalidate()
+        if (view is ViewGroup) for (i in 0 until view.childCount) invalidateTree(view.getChildAt(i))
+    }
+
+    /** A bright band of light that runs down both chevron bands. */
+    private fun sweepBands() {
+        if (chevrons.isEmpty() || !animationsOn()) return
+        sweeper?.cancel()
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = SWEEP_MS
+        animator.addUpdateListener { update ->
+            val value = update.animatedValue as Float
+            for (chevron in chevrons) chevron.phase = value
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                for (chevron in chevrons) chevron.phase = 0f
+            }
+        })
+        sweeper = animator
+        animator.start()
+    }
+
     // Performance mode ------------------------------------------------------------------------
 
     private var picker: View? = null
@@ -459,7 +933,8 @@ class GameOverlayService : Service() {
     private fun applyMode(mode: GameMode) {
         val settings = GameCoreSettings(this)
         settings.save(settings.load().copy(selectedMode = mode))
-        for (refresh in refreshers.toList()) runCatching { refresh() }
+        syncMode()
+        runRefreshers()
         worker.execute {
             val report = runCatching { booster.changeMode(mode) }.getOrNull()
             handler.post {
@@ -504,14 +979,24 @@ class GameOverlayService : Service() {
         val rowH = 42
         val w = 300
         val h = 40 + modes.size * rowH + 8
-        val card = fixedFrame(w, h)
-        card.background = PolyDrawable(
-            Pal.GLASS, Pal.GLASS_EDGE, dpf(1f), cutPoints(w.toFloat(), h.toFloat(), 14f, 0f, 14f, 0f), w.toFloat(), h.toFloat()
-        )
+        val card = glassCard(w, h)
         card.put(tv("PERFORMANCE MODE", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 12, 220, 16)
         modes.forEachIndexed { index, mode ->
             card.put(modeRow(mode, mode == current, w - 16, rowH - 4), 8, 36 + index * rowH, w - 16, rowH - 4)
         }
+        showPopup(card)
+    }
+
+    private fun glassCard(w: Int, h: Int): FrameLayout {
+        val card = fixedFrame(w, h)
+        card.background = PolyDrawable(
+            Pal.GLASS, Pal.GLASS_EDGE, dpf(1f), cutPoints(w.toFloat(), h.toFloat(), 14f, 0f, 14f, 0f), w.toFloat(), h.toFloat()
+        )
+        return card
+    }
+
+    /** Shows a small centred window. Tapping outside it closes it, and touches still reach the game. */
+    private fun showPopup(card: View) {
         picker = card
         addWindow(
             card, Gravity.CENTER, 0, 0, false, watchOutside = true,
@@ -531,8 +1016,8 @@ class GameOverlayService : Service() {
     private fun modeRow(mode: GameMode, selected: Boolean, w: Int, h: Int): View {
         val row = fixedFrame(w, h)
         row.background = PolyDrawable(
-            if (selected) Color.argb(46, 255, 50, 80) else Color.argb(14, 255, 255, 255),
-            if (selected) Color.argb(190, 255, 77, 99) else Color.TRANSPARENT,
+            if (selected) Accent.a(46) else Color.argb(14, 255, 255, 255),
+            if (selected) Accent.lightA(190) else Color.TRANSPARENT,
             dpf(1f),
             cutPoints(w.toFloat(), h.toFloat(), 8f, 0f, 8f, 0f),
             w.toFloat(),
@@ -601,6 +1086,15 @@ class GameOverlayService : Service() {
         if (ending) return
         ending = true
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(hudLoop)
+        handler.removeCallbacks(pingTick)
+        tools.cancelTimer()
+        tools.resetWatch()
+        tools.resetCounter()
+        if (tools.pingOn) tools.togglePing()
+        removeHud()
+        // Put back what the tools changed (torch, sound, brightness, rotation).
+        controls.restoreTools()
         worker.execute {
             val report = runCatching { booster.stop() }.getOrNull()
             handler.post {
@@ -712,12 +1206,12 @@ class GameOverlayService : Service() {
     }
 
     private fun chip(label: String, w: Int, h: Int, sp: Float): TextView {
-        val view = tv(label, sp, Color.rgb(255, 208, 213), true, 0.05f, Gravity.CENTER)
+        val view = tv(label, sp, Accent.pale, true, 0.05f, Gravity.CENTER)
         val wf = w.toFloat()
         val hf = h.toFloat()
         view.background = PolyDrawable(
-            Color.argb(46, 255, 50, 80),
-            Color.argb(160, 255, 77, 99),
+            Accent.a(46),
+            Accent.a(160),
             dpf(1f),
             floatArrayOf(6f, 0f, wf, 0f, wf - 6f, hf, 0f, hf),
             wf,
@@ -762,30 +1256,78 @@ class GameOverlayService : Service() {
 
     private fun toolButton(tool: Tool): CircleIconButton {
         val button = CircleIconButton(this, tool.icon, tool.label, 44)
-        if (tool.primary) button.primary()
         button.setOnClickListener { onTool(tool) }
+        button.setOnLongClickListener { onToolHold(tool) }
+        themed {
+            when {
+                toolActive(tool) -> button.setOn(true)
+                tool.primary -> button.primary()
+                else -> button.idle()
+            }
+        }
         return button
     }
 
-    private fun toolTile(tool: Tool): TileButton {
-        val tile = TileButton(this, tool.icon, tool.label)
-        if (tool.primary) tile.markPrimary()
+    private fun toolTile(tool: Tool, w: Float = 66f, h: Float = 58f, sp: Float = 10.5f): TileButton {
+        val tile = TileButton(this, tool.icon, tool.short, w, h, sp)
         tile.setOnClickListener { onTool(tool) }
+        tile.setOnLongClickListener { onToolHold(tool) }
+        themed {
+            when {
+                toolActive(tool) -> tile.setActive(true)
+                tool.primary -> tile.markPrimary()
+                else -> tile.setActive(false)
+            }
+        }
         return tile
     }
 
-    private fun toggleTile(toggle: Toggle): TileButton {
-        val tile = TileButton(this, toggle.icon, toggle.short)
+    private fun toggleTile(toggle: Toggle, w: Float = 66f, h: Float = 58f, sp: Float = 10.5f): TileButton {
+        val tile = TileButton(this, toggle.icon, toggle.short, w, h, sp)
         tile.setOnClickListener { flip(toggle) }
-        live { tile.setActive(isOn(toggle)) }
+        themed { tile.setActive(isOn(toggle)) }
         return tile
     }
 
     private fun circleToggle(toggle: Toggle): CircleIconButton {
         val button = CircleIconButton(this, toggle.icon, toggle.label, 44)
         button.setOnClickListener { flip(toggle) }
-        live { button.setOn(isOn(toggle)) }
+        themed { button.setOn(isOn(toggle)) }
         return button
+    }
+
+    /**
+     * Wires a slider to the real system volume or brightness and keeps [value] in step with it.
+     * Brightness needs the Modify system settings permission; without it the slider is greyed out
+     * and a touch opens the permission screen.
+     */
+    private fun bindLevel(level: Level, control: LevelControl, value: TextView) {
+        when (level) {
+            Level.VOLUME -> {
+                control.onLevel = { fraction ->
+                    controls.setVolume(fraction)
+                    value.text = percent(fraction)
+                }
+                live {
+                    if (!control.dragging) {
+                        control.level = controls.volume()
+                        value.text = percent(control.level)
+                    }
+                }
+            }
+            Level.BRIGHTNESS -> {
+                control.onBlockedTouch = { controls.requestWriteSettings() }
+                control.onLevel = { fraction ->
+                    controls.setBrightness(fraction)
+                    value.text = percent(fraction)
+                }
+                live {
+                    control.blocked = !controls.canWriteSettings()
+                    if (!control.dragging) control.level = controls.brightness()
+                    value.text = if (control.blocked) DASH else percent(control.level)
+                }
+            }
+        }
     }
 
     /** Icon, slider and value in one row. Volume and brightness talk to the system directly. */
@@ -798,33 +1340,7 @@ class GameOverlayService : Service() {
         val slider = LevelSlider(this)
         slider.contentDescription = level.label
         val value = tv(DASH, 12f, Pal.TEXT, true, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
-
-        when (level) {
-            Level.VOLUME -> {
-                slider.onLevel = { fraction ->
-                    controls.setVolume(fraction)
-                    value.text = percent(fraction)
-                }
-                live {
-                    if (!slider.dragging) {
-                        slider.level = controls.volume()
-                        value.text = percent(slider.level)
-                    }
-                }
-            }
-            Level.BRIGHTNESS -> {
-                slider.onBlockedTouch = { controls.requestWriteSettings() }
-                slider.onLevel = { fraction ->
-                    controls.setBrightness(fraction)
-                    value.text = percent(fraction)
-                }
-                live {
-                    slider.blocked = !controls.canWriteSettings()
-                    if (!slider.dragging) slider.level = controls.brightness()
-                    value.text = if (slider.blocked) DASH else percent(slider.level)
-                }
-            }
-        }
+        bindLevel(level, slider, value)
 
         val sliderParams = LinearLayout.LayoutParams(0, dp(44), 1f)
         sliderParams.marginStart = dp(8)
@@ -858,7 +1374,7 @@ class GameOverlayService : Service() {
         return row
     }
 
-    // Core: two panels pulled in from the screen edges ------------------------------------------
+    // Core: two full-height panels, mode cards on the left and tools on the right ------------------
 
     private fun buildCore() {
         addWindow(corePanel(true), Gravity.START or Gravity.TOP, 0, 0, false, fullHeight = true, intoCutout = true)
@@ -875,40 +1391,47 @@ class GameOverlayService : Service() {
         return 0 to 0
     }
 
+    /** A readout column child that slides along the chevron band so it hugs it, see [followBand]. */
+    private class Follower(val view: View, val taperDp: Float)
+
     /**
      * One full-height side panel. The body is drawn right to the screen edge, under the camera
      * cutout if there is one, and the controls are pushed in by the cutout depth so none of them
-     * sits behind the camera.
+     * sits behind the camera. The panel is always laid out left to right, whatever the language.
      */
     private fun corePanel(left: Boolean): View {
         val designW = CORE_PANEL_W
         val root = fixedFrame(designW, 0)
+        root.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        root.tag = if (left) TAG_LEFT else TAG_RIGHT
         val chevron = ChevronPanelDrawable(
             left, designW.toFloat(), CORE_TOP_INSET, CORE_BOTTOM_INSET, CORE_BAND, CORE_APEX, BandGlyph.HIDE, dpf(1f)
         )
+        chevrons.add(chevron)
         root.background = chevron
 
-        val content = if (left) coreLeftContent() else coreRightContent()
-        // The band leans away from the screen edge near the top and bottom, so the controls sit
-        // a little above centre where the panel is widest.
-        val baseMargin = dp(if (left) 8 else 70)
+        val kit = IntroKit()
+        introKits[root] = kit
+        val followers = ArrayList<Follower>()
+        val content = if (left) coreLeftContent(kit, followers) else coreRightContent(kit, followers)
+
         val screenH = resources.displayMetrics.heightPixels
-        val contentParams = FrameLayout.LayoutParams(
-            content.minimumWidth, content.minimumHeight, Gravity.TOP or Gravity.START
-        )
+        val baseMargin = dp(if (left) CORE_EDGE_GAP else designW - CORE_EDGE_GAP - CORE_CONTENT_W)
+        val contentParams = FrameLayout.LayoutParams(dp(CORE_CONTENT_W), MATCH, Gravity.TOP or Gravity.START)
         contentParams.marginStart = baseMargin
-        contentParams.topMargin = (screenH * (if (left) 0.13f else 0.09f)).toInt()
-            .coerceAtMost((screenH - content.minimumHeight - dp(8)).coerceAtLeast(0))
+        contentParams.topMargin = dp(10)
+        contentParams.bottomMargin = maxOf(dp(12), (screenH * 0.06f).toInt())
         root.addView(content, contentParams)
 
         // Tap the band to retract both panels into the trigger.
-        val handle = bandHandle(if (left) "Hide monitor panel" else "Hide tools panel") { collapse() }
+        val handle = bandHandle(if (left) "Hide the left panel" else "Hide the right panel") { collapse() }
         root.addView(
             handle,
             FrameLayout.LayoutParams(dp(46), dp(96), (if (left) Gravity.END else Gravity.START) or Gravity.TOP)
         )
         root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
             handle.translationY = (bottom - top) * CORE_APEX - dp(48)
+            followBand(root, followers, left)
         }
 
         var inset = 0
@@ -943,47 +1466,279 @@ class GameOverlayService : Service() {
         return handle
     }
 
-    private fun coreLeftContent(): FrameLayout {
-        val slab = fixedFrame(236, 250)
-        slab.put(tv("MONITOR", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 18, 12, 90, 16)
-        slab.put(switchButton(32), 160, 6, 32, 32)
-        slab.put(closeButton(32), 196, 6, 32, 32)
-
-        slab.put(RingGauge(this, "CPU"), 20, 46, 64, 64)
-        slab.put(RingGauge(this, "GPU"), 94, 46, 64, 64)
-        slab.put(tv(DASH, 26f, Color.WHITE, true), 172, 46, 56, 32)
-        slab.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 172, 78, 56, 14)
-        slab.put(tv("FRAME $DASH", 10f, Pal.MUTED), 172, 94, 56, 14)
-        slab.put(modeChip(150, 22, 9.5f), 20, 118, 150, 22)
-
-        slab.put(tv("RAM", 11f, Pal.CRIMSON_LIGHT, true, 0.1f), 20, 150, 40, 14)
-        val ramValue = tv(DASH, 12f, Color.WHITE, true, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
-        val ramBar = SegmentBar(this)
-        live {
-            ramValue.text = gb(snap.ramUsedGb)
-            ramBar.fraction = snap.ramUsedFraction
+    /** Distance in dp from the screen edge to the band's inner edge at [yDp] down a panel [hDp] tall. */
+    private fun bandInnerDp(yDp: Float, hDp: Float): Float {
+        val y = yDp.coerceIn(0f, hDp)
+        val apexY = hDp * CORE_APEX
+        val inner = CORE_PANEL_W - CORE_BAND
+        return if (y <= apexY) {
+            inner - CORE_TOP_INSET * (1f - y / apexY)
+        } else {
+            inner - CORE_BOTTOM_INSET * ((y - apexY) / (hDp - apexY))
         }
-        slab.put(ramValue, 120, 150, 100, 14)
-        slab.put(ramBar, 16, 168, 218, 14)
-
-        statPair(slab, "BATTERY", 20, 194, 100) { pct(snap.batteryPercent) }
-        statPair(slab, "BAT TEMP", 130, 194, 100) { temp(snap.batteryTempC) }
-        return slab
     }
 
-    private fun coreRightContent(): FrameLayout {
-        val slab = fixedFrame(260, 310)
-        slab.put(tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 32, 12, 100, 16)
-        Tool.entries.forEachIndexed { index, tool ->
-            slab.put(toolButton(tool), 46 + (index % 3) * 68, 36 + (index / 3) * 52, 44, 44)
+    /**
+     * Slides each readout sideways until it sits just inside the chevron band at its height, which
+     * gives the staircase look of the reference panels. A wedge slider is narrower at the bottom,
+     * so its [Follower.taperDp] lets it creep that much closer to the band down there.
+     */
+    private fun followBand(root: View, followers: List<Follower>, left: Boolean) {
+        val density = resources.displayMetrics.density
+        val hDp = root.height / density
+        if (hDp < 100f) return
+        for (item in followers) {
+            val view = item.view
+            var y = 0
+            var node: View = view
+            while (node !== root) {
+                y += node.top
+                node = node.parent as? View ?: break
+            }
+            val top = bandInnerDp(y / density, hDp) - CORE_BAND_GAP - CORE_GAUGE_BASE
+            val bottom = bandInnerDp((y + view.height) / density, hDp) - CORE_BAND_GAP - CORE_GAUGE_BASE + item.taperDp
+            val shift = minOf(top, bottom).coerceIn(0f, CORE_SHIFT)
+            view.translationX = (if (left) shift else -shift) * density
         }
-        slab.put(tv("QUICK CONTROLS", 10f, Pal.MUTED, true, 0.14f), 32, 142, 200, 14)
-        Toggle.entries.forEachIndexed { index, toggle ->
-            slab.put(circleToggle(toggle), 46 + index * 68, 160, 44, 44)
+    }
+
+    private fun homeButton(size: Int): CircleIconButton {
+        val button = CircleIconButton(this, OverlayIcons.HOME, "Open GameCore", size)
+        button.setOnClickListener {
+            val open = packageManager.getLaunchIntentForPackage(packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (open == null || runCatching { startActivity(open) }.isFailure) toast("Could not open GameCore")
         }
-        slab.put(levelRow(Level.VOLUME), 28, 214, 222, 44)
-        slab.put(levelRow(Level.BRIGHTNESS), 28, 258, 222, 44)
-        return slab
+        return button
+    }
+
+    private fun modeIcon(mode: GameMode): String = when (mode) {
+        GameMode.OVERCLOCK -> OverlayIcons.GAUGE
+        GameMode.DIABLO -> OverlayIcons.FLAME
+        GameMode.PERFORMANCE -> OverlayIcons.BOLT
+        GameMode.STANDARD -> OverlayIcons.SLIDERS
+        GameMode.POWER_SAVER -> OverlayIcons.LEAF
+        GameMode.ULTRA_POWER_SAVER -> OverlayIcons.BATTERY
+    }
+
+    private fun modeLine(mode: GameMode): String = when (mode) {
+        GameMode.OVERCLOCK -> "Game Mode perf"
+        GameMode.DIABLO -> "Game Mode perf"
+        GameMode.PERFORMANCE -> "High perf"
+        GameMode.STANDARD -> "System default"
+        GameMode.POWER_SAVER -> "Saves power"
+        GameMode.ULTRA_POWER_SAVER -> "Saves more"
+    }
+
+    private fun modeShort(mode: GameMode): String = when (mode) {
+        GameMode.OVERCLOCK -> "Overclock"
+        GameMode.DIABLO -> "Diablo"
+        GameMode.PERFORMANCE -> "Performance"
+        GameMode.STANDARD -> "Standard"
+        GameMode.POWER_SAVER -> "Power saver"
+        GameMode.ULTRA_POWER_SAVER -> "Ultra saver"
+    }
+
+    private fun scrollOf(content: View, sidePadDp: Int = 0): ScrollView {
+        val scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.overScrollMode = View.OVER_SCROLL_NEVER
+        if (sidePadDp > 0) {
+            scroll.setPadding(dp(sidePadDp), 0, dp(sidePadDp), 0)
+            scroll.clipToPadding = false
+        }
+        scroll.addView(content, FrameLayout.LayoutParams(MATCH, WRAP))
+        return scroll
+    }
+
+    /** Adds [view] to a readout column. [hDp] of 0 means it takes whatever height is left. */
+    private fun addReadout(
+        region: LinearLayout,
+        view: View,
+        wDp: Int,
+        hDp: Int,
+        alignStart: Boolean,
+        followers: MutableList<Follower>,
+        taperDp: Float = 0f,
+        topMarginDp: Int = 0
+    ) {
+        val lp = LinearLayout.LayoutParams(dp(wDp), if (hDp > 0) dp(hDp) else 0, if (hDp > 0) 0f else 1f)
+        lp.gravity = if (alignStart) Gravity.START else Gravity.END
+        lp.topMargin = dp(topMarginDp)
+        region.addView(view, lp)
+        followers.add(Follower(view, taperDp))
+    }
+
+    /** Icon over a big value, the small column beside a wedge slider. */
+    private fun levelInfo(level: Level, value: TextView, sp: Float): View {
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.gravity = Gravity.CENTER_HORIZONTAL
+        column.setPadding(0, dp(4), 0, 0)
+        val icon = IconView(this, level.icon, Pal.CRIMSON_LIGHT)
+        themed { icon.tint = Pal.CRIMSON_LIGHT }
+        column.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+        value.textSize = sp
+        value.gravity = Gravity.CENTER
+        val valueParams = LinearLayout.LayoutParams(MATCH, WRAP)
+        valueParams.topMargin = dp(6)
+        column.addView(value, valueParams)
+        return column
+    }
+
+    private fun coreLeftContent(kit: IntroKit, followers: MutableList<Follower>): View {
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        listOf(homeButton(34), switchButton(34), closeButton(34)).forEachIndexed { index, button ->
+            val lp = LinearLayout.LayoutParams(dp(34), dp(34))
+            if (index > 0) lp.marginStart = dp(8)
+            header.addView(button, lp)
+            kit.pop.add(button)
+        }
+        column.addView(header, LinearLayout.LayoutParams(MATCH, dp(34)))
+
+        val body = LinearLayout(this)
+        body.orientation = LinearLayout.HORIZONTAL
+        val bodyParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
+        bodyParams.topMargin = dp(8)
+        column.addView(body, bodyParams)
+
+        // Six mode cards and the Energy Cube. Tapping a mode card applies that mode for real.
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        fun cardParams() = LinearLayout.LayoutParams(dp(CORE_CARD_W), dp(64)).apply { bottomMargin = dp(8) }
+        for (mode in GameMode.entries) {
+            val card = FeatureCard(this, modeIcon(mode), modeLine(mode), modeShort(mode), CORE_CARD_W.toFloat(), 64f)
+            card.setOnClickListener { applyMode(mode) }
+            modeCards[mode] = card
+            themed { card.setChosen(shownMode == mode) }
+            list.addView(card, cardParams())
+            kit.pop.add(card)
+        }
+        val cube = FeatureCard(this, OverlayIcons.CUBE, "Trim background", "Energy cube", CORE_CARD_W.toFloat(), 64f)
+        cube.setOnClickListener { boostNow() }
+        list.addView(cube, cardParams())
+        kit.pop.add(cube)
+        body.addView(scrollOf(list, 3), LinearLayout.LayoutParams(dp(CORE_FEATURE_W), MATCH))
+
+        // Readouts. Each one slides along the band, see followBand.
+        val region = LinearLayout(this)
+        region.orientation = LinearLayout.VERTICAL
+        val regionParams = LinearLayout.LayoutParams(dp(CORE_LEFT_GAUGE_W + CORE_SHIFT.toInt()), MATCH)
+        regionParams.marginStart = dp(8)
+        body.addView(region, regionParams)
+
+        val battery = ReadoutGauge(this, "BATTERY", "%")
+        live { battery.valueText = snap.batteryPercent?.toString() ?: DASH }
+        kit.gauges.add(battery)
+        addReadout(region, battery, CORE_LEFT_GAUGE_W, 84, true, followers)
+
+        val temperature = tv("", 10.5f, Pal.MUTED, true, 0.06f, Gravity.CENTER_VERTICAL or Gravity.START)
+        live { temperature.text = "BAT TEMP  " + temp(snap.batteryTempC) }
+        kit.pop.add(temperature)
+        addReadout(region, temperature, CORE_LEFT_GAUGE_W, 16, true, followers, topMarginDp = 2)
+
+        val modeButton = ModeChip(this, CORE_LEFT_GAUGE_W.toFloat(), 26f)
+        modeButton.contentDescription = "Performance mode, tap to change"
+        modeButton.setOnClickListener { showModePicker() }
+        themed { modeButton.look(false) }
+        live { modeButton.swapText(modeLabel() + " \u25BE") }
+        kit.pop.add(modeButton)
+        addReadout(region, modeButton, CORE_LEFT_GAUGE_W, 26, true, followers, topMarginDp = 8)
+
+        val volumeValue = tv(DASH, 17f, Color.WHITE, true, 0f, Gravity.CENTER)
+        val volumeWedge = WedgeSlider(this, true)
+        volumeWedge.contentDescription = Level.VOLUME.label
+        bindLevel(Level.VOLUME, volumeWedge, volumeValue)
+        kit.wedges.add(volumeWedge)
+        val volumeBox = LinearLayout(this)
+        volumeBox.orientation = LinearLayout.HORIZONTAL
+        volumeBox.addView(levelInfo(Level.VOLUME, volumeValue, 17f), LinearLayout.LayoutParams(0, MATCH, 1f))
+        volumeBox.addView(volumeWedge, LinearLayout.LayoutParams(dp(CORE_WEDGE_W), MATCH))
+        addReadout(region, volumeBox, CORE_LEFT_GAUGE_W, 0, true, followers, taperDp = CORE_WEDGE_TAPER, topMarginDp = 8)
+        return column
+    }
+
+    private fun coreRightContent(kit: IntroKit, followers: MutableList<Follower>): View {
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+
+        // The label sits next to the collapse button on the outer side, clear of the band.
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val title = tv("TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f, Gravity.END or Gravity.CENTER_VERTICAL)
+        themed { title.setTextColor(Pal.CRIMSON_LIGHT) }
+        header.addView(title, LinearLayout.LayoutParams(WRAP, WRAP))
+        val hideButton = collapseButton(34)
+        val hideParams = LinearLayout.LayoutParams(dp(34), dp(34))
+        hideParams.marginStart = dp(10)
+        header.addView(hideButton, hideParams)
+        kit.pop.add(hideButton)
+        column.addView(header, LinearLayout.LayoutParams(MATCH, dp(34)))
+
+        val body = LinearLayout(this)
+        body.orientation = LinearLayout.HORIZONTAL
+        val bodyParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
+        bodyParams.topMargin = dp(8)
+        column.addView(body, bodyParams)
+
+        // Readouts on the band side.
+        val region = LinearLayout(this)
+        region.orientation = LinearLayout.VERTICAL
+        body.addView(region, LinearLayout.LayoutParams(dp(CORE_RIGHT_GAUGE_W + CORE_SHIFT.toInt()), MATCH))
+
+        val ram = ReadoutGauge(this, "RAM", "GB")
+        live { ram.valueText = snap.ramUsedGb?.let { String.format(Locale.US, "%.1f", it) } ?: DASH }
+        kit.gauges.add(ram)
+        addReadout(region, ram, CORE_RIGHT_GAUGE_W, 74, false, followers)
+
+        val dndChip = ModeChip(this, CORE_RIGHT_GAUGE_W.toFloat(), 26f)
+        dndChip.contentDescription = Toggle.DND.label
+        dndChip.setOnClickListener { flip(Toggle.DND) }
+        themed { dndChip.look(isOn(Toggle.DND)) }
+        live { dndChip.swapText(if (isOn(Toggle.DND)) "DND ON" else "DND OFF") }
+        kit.pop.add(dndChip)
+        addReadout(region, dndChip, CORE_RIGHT_GAUGE_W, 26, false, followers, topMarginDp = 8)
+
+        val brightValue = tv(DASH, 11f, Color.WHITE, true, 0f, Gravity.CENTER)
+        val brightWedge = WedgeSlider(this, false)
+        brightWedge.contentDescription = Level.BRIGHTNESS.label
+        bindLevel(Level.BRIGHTNESS, brightWedge, brightValue)
+        kit.wedges.add(brightWedge)
+        val brightBox = LinearLayout(this)
+        brightBox.orientation = LinearLayout.HORIZONTAL
+        brightBox.addView(brightWedge, LinearLayout.LayoutParams(dp(CORE_WEDGE_W), MATCH))
+        brightBox.addView(levelInfo(Level.BRIGHTNESS, brightValue, 11f), LinearLayout.LayoutParams(0, MATCH, 1f))
+        addReadout(region, brightBox, CORE_RIGHT_GAUGE_W, 0, false, followers, taperDp = CORE_WEDGE_TAPER, topMarginDp = 8)
+
+        // Tool grid: every tool that has a switch or a one-tap action, two to a row.
+        val tiles = ArrayList<View>()
+        for (tool in Tool.entries) if (tool != Tool.BOOST) tiles.add(toolTile(tool, CORE_TILE_W.toFloat(), 56f, 9.5f))
+        for (toggle in Toggle.entries) tiles.add(toggleTile(toggle, CORE_TILE_W.toFloat(), 56f, 9.5f))
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
+        tiles.chunked(2).forEachIndexed { rowIndex, pair ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            pair.forEachIndexed { index, tile ->
+                val lp = LinearLayout.LayoutParams(dp(CORE_TILE_W), dp(56))
+                if (index > 0) lp.marginStart = dp(6)
+                row.addView(tile, lp)
+                kit.pop.add(tile)
+            }
+            val rowParams = LinearLayout.LayoutParams(WRAP, WRAP)
+            if (rowIndex > 0) rowParams.topMargin = dp(6)
+            grid.addView(row, rowParams)
+        }
+        val gridParams = LinearLayout.LayoutParams(dp(CORE_GRID_W), MATCH)
+        gridParams.marginStart = dp(8)
+        body.addView(scrollOf(grid), gridParams)
+        return column
     }
 
     // Compact: small card with a tab rail ---------------------------------------------------------
@@ -1024,7 +1779,7 @@ class GameOverlayService : Service() {
         box.isClickable = true
         box.isFocusable = true
         box.contentDescription = tab.label
-        if (selected) box.setBackgroundColor(Color.argb(48, 255, 50, 80))
+        if (selected) box.setBackgroundColor(Accent.a(48))
         val tint = if (selected) Pal.CRIMSON else Pal.MUTED
         box.addView(IconView(this, tab.icon, tint), LinearLayout.LayoutParams(dp(22), dp(22)))
         val captionParams = LinearLayout.LayoutParams(WRAP, WRAP)
@@ -1066,7 +1821,7 @@ class GameOverlayService : Service() {
     }
 
     private fun compactTools(c: FrameLayout) {
-        Tool.entries.forEachIndexed { index, tool ->
+        classicTools.forEachIndexed { index, tool ->
             c.put(toolTile(tool), (index % 3) * 75, 8 + (index / 3) * 68, 66, 58)
         }
     }
@@ -1137,7 +1892,7 @@ class GameOverlayService : Service() {
         hub.isClickable = true
         hub.isFocusable = true
         hub.contentDescription = if (drawerExpanded) "Hide switches and sliders" else "Show switches and sliders"
-        val hubLabel = tv(modeLabel(), 10.5f, Color.rgb(255, 208, 213), true, 0.08f, Gravity.CENTER)
+        val hubLabel = tv(modeLabel(), 10.5f, Accent.pale, true, 0.08f, Gravity.CENTER)
         hubLabel.isClickable = true
         hubLabel.isFocusable = true
         hubLabel.contentDescription = "Performance mode, tap to change"
@@ -1171,7 +1926,7 @@ class GameOverlayService : Service() {
         live { summary.text = "RAM ${gb(snap.ramUsedGb)}  \u00b7  BAT ${pct(snap.batteryPercent)}  \u00b7  ${temp(snap.batteryTempC)}" }
         dock.put(summary, 18, 118, 192, 16)
 
-        Tool.entries.forEachIndexed { index, tool ->
+        classicTools.forEachIndexed { index, tool ->
             dock.put(toolButton(tool), 444 + (index % 3) * 52, 48 + (index / 3) * 52, 44, 44)
         }
         dock.put(collapseButton(38), 508, 0, 38, 38)
@@ -1221,7 +1976,7 @@ class GameOverlayService : Service() {
         val inner = View(this)
         inner.background = PolyDrawable(
             Color.TRANSPARENT,
-            Color.argb(96, 255, 77, 99),
+            Accent.a(96),
             dpf(1f),
             floatArrayOf(4f, 0f, 696f, 0f, 696f, 78.7f, 662f, 124f, 38f, 124f, 4f, 78.7f),
             700f,
@@ -1265,9 +2020,14 @@ class GameOverlayService : Service() {
         running = false
         handler.removeCallbacksAndMessages(null)
         clearWindows()
+        removeHud()
+        morpher?.cancel()
         // If the service is killed or stopped some other way, still put the phone back as it was.
+        runCatching { controls.restoreTools() }
+        runCatching { controls.release() }
         if (!ending) worker.execute { runCatching { booster.stop() } }
         worker.shutdown()
+        pingWorker.shutdown()
         super.onDestroy()
     }
 
@@ -1286,13 +2046,41 @@ class GameOverlayService : Service() {
         private const val KEY_OPEN = "panels_open"
         private const val KEY_TRIGGER_X = "trigger_x"
         private const val KEY_TRIGGER_Y = "trigger_y"
-        private const val TRIGGER_W = 24
-        private const val TRIGGER_H = 84
-        private const val CORE_PANEL_W = 330
+        private const val KEY_HUD_X = "hud_x"
+        private const val KEY_HUD_Y = "hud_y"
+        private const val TAG_LEFT = "core_left"
+        private const val TAG_RIGHT = "core_right"
+        private const val TAG_TRIGGER = "trigger"
+        private const val TRIGGER_W = 20
+        private const val TRIGGER_H = 88
+
+        // Core panel geometry in dp, for a panel on the left edge (the right one is its mirror).
+        private const val CORE_PANEL_W = 360
         private const val CORE_TOP_INSET = 64f
         private const val CORE_BOTTOM_INSET = 100f
         private const val CORE_BAND = 30f
         private const val CORE_APEX = 0.31f
+        private const val CORE_EDGE_GAP = 8
+        private const val CORE_CONTENT_W = 292
+        private const val CORE_FEATURE_W = 84
+        private const val CORE_CARD_W = 78
+        private const val CORE_LEFT_GAUGE_W = 130
+        private const val CORE_RIGHT_GAUGE_W = 82
+        private const val CORE_GRID_W = 132
+        private const val CORE_TILE_W = 63
+        private const val CORE_WEDGE_W = 54
+        private const val CORE_WEDGE_TAPER = 35.6f
+
+        /** Where readouts sit before they slide toward the band: dp from the screen edge to their inner side. */
+        private const val CORE_GAUGE_BASE = 230f
+        private const val CORE_SHIFT = 70f
+        private const val CORE_BAND_GAP = 6f
+
+        private const val EXIT_MS = 190L
+        private const val MORPH_MS = 520L
+        private const val SWEEP_MS = 560L
+        private const val PING_MS = 2500L
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
         private const val NEVER_STARTED_MS = 60_000L

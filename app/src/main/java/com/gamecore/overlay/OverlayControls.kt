@@ -3,8 +3,12 @@ package com.gamecore.overlay
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.monitoring.AndroidBatteryMonitor
@@ -131,15 +135,150 @@ class OverlayControls(private val context: Context) {
         runCatching { audio.ringerMode = target }
     }
 
-    /** Label of the mode picked on the dashboard; the booster applies it when a game is launched. */
+    /** Label of the saved mode; it is changed from the overlay and applied to the running game. */
     fun selectedMode(): String? = runCatching { GameCoreSettings(context).load().selectedMode.label }.getOrNull()
 
-    // Small popups: only the preference is stored; the notification listener is not built yet -----
+    // Mute (music stream). Needs no special access. -----------------------------------------------
 
-    fun popupsEnabled(): Boolean = prefs.getBoolean(KEY_POPUPS, false)
+    private var mutedByUs = false
 
-    fun togglePopups() {
-        prefs.edit().putBoolean(KEY_POPUPS, !popupsEnabled()).apply()
+    fun isMuted(): Boolean = runCatching { audio.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
+
+    fun toggleMute() {
+        val mute = !isMuted()
+        runCatching {
+            audio.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                0
+            )
+        }
+        mutedByUs = mute && isMuted()
+    }
+
+    // Flashlight (the torch needs no camera permission) ---------------------------------------------
+
+    private val camera = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val torchId: String? = runCatching {
+        camera.cameraIdList.firstOrNull { id ->
+            val c = camera.getCameraCharacteristics(id)
+            c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+    }.getOrNull()
+
+    @Volatile
+    private var torch = false
+    private var torchByUs = false
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchId) torch = enabled
+        }
+
+        override fun onTorchModeUnavailable(cameraId: String) {
+            if (cameraId == torchId) torch = false
+        }
+    }
+
+    init {
+        if (torchId != null) runCatching { camera.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper())) }
+    }
+
+    fun hasTorch(): Boolean = torchId != null
+
+    fun isTorchOn(): Boolean = torch
+
+    /** Returns false when the phone has no flash or another app holds the camera. */
+    fun toggleTorch(): Boolean {
+        val id = torchId ?: return false
+        val target = !torch
+        val ok = runCatching { camera.setTorchMode(id, target) }.isSuccess
+        if (ok) {
+            torch = target
+            torchByUs = target
+        }
+        return ok
+    }
+
+    // Rotation lock and maximum brightness (both need "Modify system settings") -------------------
+
+    private var rotationBefore: Int? = null
+
+    fun isRotationLocked(): Boolean =
+        Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
+
+    /** Returns false (after opening the access screen) when the special access is missing. */
+    fun toggleRotationLock(): Boolean {
+        if (!canWriteSettings()) {
+            requestWriteSettings()
+            return false
+        }
+        val locked = isRotationLocked()
+        if (rotationBefore == null) rotationBefore = if (locked) 0 else 1
+        return runCatching {
+            Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (locked) 1 else 0)
+        }.isSuccess
+    }
+
+    private var brightnessBefore: Int? = null
+    private var brightnessModeBefore: Int? = null
+
+    fun isMaxBrightness(): Boolean = brightnessBefore != null
+
+    fun toggleMaxBrightness(): Boolean {
+        if (!canWriteSettings()) {
+            requestWriteSettings()
+            return false
+        }
+        val resolver = context.contentResolver
+        return runCatching {
+            if (brightnessBefore == null) {
+                brightnessBefore = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                brightnessModeBefore = Settings.System.getInt(
+                    resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+                setBrightness(1f)
+            } else {
+                restoreBrightness()
+            }
+        }.isSuccess
+    }
+
+    private fun restoreBrightness() {
+        val value = brightnessBefore ?: return
+        val mode = brightnessModeBefore ?: Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        brightnessBefore = null
+        brightnessModeBefore = null
+        if (!canWriteSettings()) return
+        runCatching {
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+        }
+    }
+
+    /**
+     * Puts back whatever the tools changed: torch off, sound back on, brightness and rotation as
+     * they were. Called when the overlay session ends, in the same spirit as the booster restore.
+     */
+    fun restoreTools() {
+        val id = torchId
+        if (torchByUs && id != null) runCatching { camera.setTorchMode(id, false) }
+        torchByUs = false
+        if (mutedByUs) {
+            runCatching { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+            mutedByUs = false
+        }
+        restoreBrightness()
+        val rotation = rotationBefore
+        rotationBefore = null
+        if (rotation != null && canWriteSettings()) {
+            runCatching { Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, rotation) }
+        }
+    }
+
+    /** Stops listening for torch changes. Call once when the service goes away. */
+    fun release() {
+        if (torchId != null) runCatching { camera.unregisterTorchCallback(torchCallback) }
     }
 
     private fun openSettings(action: String, withPackage: Boolean) {
@@ -150,6 +289,5 @@ class OverlayControls(private val context: Context) {
 
     companion object {
         private const val PREFS = "gamecore_overlay"
-        private const val KEY_POPUPS = "small_popups"
     }
 }
