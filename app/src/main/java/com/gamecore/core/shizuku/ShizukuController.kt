@@ -124,9 +124,9 @@ object ShizukuController {
         return try {
             PerfCommands.decode(service.runProbe(probeId, argument))
         } catch (error: Exception) {
-            remoteService = null
-            mutableStatus.value = ShizukuStatus.CONNECTING
-            PerfCommands.Result(false, "Shizuku call failed: ${error.message.orEmpty()}")
+            // Keep the connection: if the service really died, onServiceDisconnected says so. Dropping
+            // it here would switch the readouts off until the app restarts, after one bad call.
+            PerfCommands.Result(false, "Shizuku call failed: ${error.javaClass.simpleName} ${error.message.orEmpty()}".trim())
         }
     }
 

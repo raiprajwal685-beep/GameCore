@@ -34,7 +34,7 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 
 | Tool | What it does |
 | --- | --- |
-| Screenshot, Record | Android's capture consent applies. The panels tuck away first so they are not in the picture. Screenshots go to Pictures/GameCore and recordings to Movies/GameCore. |
+| Screenshot, Record | Android's capture consent applies. The consent screen opens first and the panels tuck away right after, so they are not in the picture. Screenshots go to Pictures/GameCore and recordings to Movies/GameCore. Every stage says what happened (started, saved, or the reason it failed), and the recording size is picked from what the phone's video encoder supports. |
 | Timer | Countdown with presets; vibrates and plays the notification sound at zero. Long press cancels. |
 | Stopwatch, Counter | Shown on a small floating readout you can drag. Long press resets. |
 | FPS readout | Floating FPS, frame time, CPU and GPU line you can drag, for when the panels are tucked away. Needs Shizuku or root. |

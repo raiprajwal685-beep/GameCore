@@ -95,6 +95,9 @@ class GameOverlayService : Service() {
     private var perfBusy = false
     private var perfAt = 0L
 
+    /** elapsedRealtime until which another app in front is a capture screen, not a closed game. */
+    private var captureGraceUntil = 0L
+
     // Mode colours and animation bookkeeping, see the Accent section.
     private val modeCards = HashMap<GameMode, FeatureCard>()
     private val chevrons = ArrayList<ChevronPanelDrawable>()
@@ -567,24 +570,40 @@ class GameOverlayService : Service() {
         Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
-    /** Panels would end up in the picture, so they tuck away first, then Android's consent screen opens. */
+    /**
+     * Android's consent screen opens first, while the panels are still on screen: Android only lets
+     * an app start a screen from the background when it has a visible window, and the panels are one.
+     * They tuck away a moment later, long before the capture itself (it waits for the person to
+     * answer the consent screen).
+     */
     private fun capture(screenshot: Boolean) {
-        val wasOpen = panelsOpen
-        if (wasOpen) collapse()
-        handler.postDelayed({ openCapture(screenshot) }, if (wasOpen) 320L else 0L)
+        openCapture(screenshot)
+        if (panelsOpen) handler.postDelayed({ if (!destroyed && panelsOpen) collapse() }, 250L)
     }
 
     private fun openCapture(screenshot: Boolean) {
         val capture = Intent(this, CaptureActivity::class.java)
             .putExtra(CaptureActivity.EXTRA_SCREENSHOT, screenshot)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { startActivity(capture) }.onFailure { toast("Could not open screen capture") }
+        // The consent screen and our own capture screen are not "the game was closed".
+        captureGraceUntil = SystemClock.elapsedRealtime() + CAPTURE_GRACE_MS
+        val before = CaptureActivity.opened
+        runCatching { startActivity(capture) }.onFailure {
+            toast("Could not open the capture screen: ${it.message.orEmpty()}", long = true)
+            return
+        }
+        // Android drops a blocked launch without an error; say so instead of doing nothing.
+        handler.postDelayed({
+            if (!destroyed && CaptureActivity.opened == before) {
+                toast("Android did not open the capture screen. Open GameCore once, then try again.", long = true)
+            }
+        }, 1800L)
     }
 
     private fun stopRecording() {
+        // The recorder service says "saved" or why it could not save.
         val stop = Intent(this, ScreenRecorderService::class.java).setAction(ScreenRecorderService.ACTION_STOP)
         runCatching { startService(stop) }.onFailure { toast("Could not stop the recording") }
-        toast("Recording saved to Movies/GameCore")
     }
 
     // Ping: TCP connect time to 1.1.1.1, measured every few seconds while the tool is on ------------
@@ -722,6 +741,18 @@ class GameOverlayService : Service() {
 
     private fun fpsText(): String = perf.fps?.let { it.roundToInt().toString() } ?: DASH
 
+    /** A few words for a dash, small enough for the stat cells; the full sentence is behind a tap. */
+    private fun shortWhy(note: String?): String = when {
+        note == null -> ""
+        note.contains("Needs Shizuku or root", true) -> "no access"
+        note.contains("Start a game", true) -> "no game"
+        note.contains("Looking for", true) || note.contains("No game surface", true) -> "searching"
+        note.contains("no frame data", true) -> "no frames"
+        note.contains("not exposed", true) || note.contains("does not let", true) -> "n/a"
+        note.contains("Measuring", true) -> "measuring"
+        else -> "error"
+    }
+
     private fun frameMsText(): String = perf.frameMs?.let { oneDecimal(it) } ?: DASH
 
     /** 0..1 position of the FPS on a dial that tops out at the screen's refresh rate (60 if unknown). */
@@ -757,7 +788,11 @@ class GameOverlayService : Service() {
             }
         )
         lines.add(if (r.gpuPercent != null) "GPU ${r.gpuPercent}%" else "GPU: " + (r.gpuNote ?: "not available"))
-        r.via?.let { lines.add("Read through $it") }
+        if (r.via != null) {
+            lines.add("Read through ${r.via}")
+        } else {
+            lines.add("Start Shizuku and allow GameCore, or grant root, then reopen the overlay.")
+        }
         toast(lines.joinToString("\n"), long = true)
     }
 
@@ -1181,6 +1216,8 @@ class GameOverlayService : Service() {
             }
             // Notification shade, permission and capture dialogs.
             current == SYSTEM_UI -> Unit
+            // GameCore's own capture screen, and the game coming back after it.
+            now < captureGraceUntil -> Unit
             gameSeen -> {
                 if (leftSince == 0L) leftSince = now
                 if (now - leftSince >= LEAVE_GRACE_MS) endSession("Game closed", closeOverlay = true)
@@ -1795,9 +1832,9 @@ class GameOverlayService : Service() {
             row.addView(column, LinearLayout.LayoutParams(0, MATCH, weight))
             kit.pop.add(column)
         }
-        cell("FPS", 1.1f, { fpsText() }, { perf.frameMs?.let { oneDecimal(it) + "ms" } ?: "" })
-        cell("CPU", 1f, { pct(perf.cpuPercent) }, { perf.busiestCorePercent?.let { "max $it%" } ?: "" })
-        cell("GPU", 1f, { pct(perf.gpuPercent) }, { "" })
+        cell("FPS", 1.1f, { fpsText() }, { perf.frameMs?.let { oneDecimal(it) + "ms" } ?: shortWhy(perf.fpsNote) })
+        cell("CPU", 1f, { pct(perf.cpuPercent) }, { perf.busiestCorePercent?.let { "max $it%" } ?: shortWhy(perf.cpuNote) })
+        cell("GPU", 1f, { pct(perf.gpuPercent) }, { if (perf.gpuPercent == null) shortWhy(perf.gpuNote) else "" })
         return row
     }
 
@@ -1940,9 +1977,9 @@ class GameOverlayService : Service() {
         fpsValue.setOnClickListener { explainPerf() }
         c.put(fpsValue, 0, 0, 52, 40)
         c.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 50, 14, 40, 16)
-        c.put(modeChip(116, 22, 9f), 100, 2, 116, 22)
+        c.put(modeChip(116, 26, 9.5f), 100, 0, 116, 26)
         val frameLine = tv("", 10f, Pal.MUTED, false, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
-        live { frameLine.text = "FRAME ${frameMsText()} ms" }
+        live { frameLine.text = if (perf.frameMs != null) "FRAME ${frameMsText()} ms" else shortWhy(perf.fpsNote).uppercase() }
         c.put(frameLine, 100, 28, 116, 14)
 
         listOf("CPU", "GPU", "RAM").forEachIndexed { index, name ->
@@ -2055,7 +2092,8 @@ class GameOverlayService : Service() {
         hubLabel.contentDescription = "Performance mode, tap to change"
         hubLabel.setOnClickListener { showModePicker() }
         live { hubLabel.text = modeLabel() + " \u25BE" }
-        hub.addView(hubLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
+        // The whole left part of the hub opens the mode list; only the arrow folds the drawer.
+        hub.addView(hubLabel, LinearLayout.LayoutParams(0, MATCH, 1f))
         val chevron = IconView(this, OverlayIcons.CHEVRON, Pal.CRIMSON_LIGHT)
         chevron.rotation = if (drawerExpanded) 180f else 0f
         val chevronParams = LinearLayout.LayoutParams(dp(14), dp(14))
@@ -2079,7 +2117,7 @@ class GameOverlayService : Service() {
         dock.put(fps, 214, 48, 212, 52)
         fps.setOnClickListener { explainPerf() }
         val frameLine = tv("", 11f, Pal.MUTED, false, 0.05f, Gravity.CENTER)
-        live { frameLine.text = "FRAME ${frameMsText()} ms" }
+        live { frameLine.text = if (perf.frameMs != null) "FRAME ${frameMsText()} ms" else shortWhy(perf.fpsNote).uppercase() }
         dock.put(frameLine, 214, 102, 212, 16)
 
         val cpuRing = RingGauge(this, "CPU")
@@ -2184,7 +2222,7 @@ class GameOverlayService : Service() {
         }
         dial.setOnClickListener { explainPerf() }
         bar.put(dial, 230, 4, 240, 94)
-        bar.put(modeChip(150, 20, 9.5f), 275, 102, 150, 20)
+        bar.put(modeChip(150, 26, 10f), 275, 98, 150, 26)
         bar.put(accentBar(), 44, 125, 106, 3)
         bar.put(accentBar(), 550, 125, 106, 3)
 
@@ -2262,6 +2300,7 @@ class GameOverlayService : Service() {
         private const val SWEEP_MS = 560L
         private const val PING_MS = 2500L
         private const val PERF_MIN_GAP_MS = 1200L
+        private const val CAPTURE_GRACE_MS = 40_000L
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
