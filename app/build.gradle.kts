@@ -7,8 +7,25 @@ android {
         applicationId = "com.gamecore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.0.12"
+        versionCode = 14
+        versionName = "1.0.13"
+    }
+
+    // Stable signing key, so a new APK installs over the old one as an update. CI decrypts
+    // signing/gamecore-signing.enc into signing/gamecore.keystore with the GAMECORE_SIGNING_PASSPHRASE
+    // secret. Without both, the build falls back to Android's per-machine debug key; an APK signed
+    // that way is refused as an update by any phone that has a build from another machine.
+    val signingStore = rootProject.file("signing/gamecore.keystore")
+    val signingPassphrase: String? = System.getenv("GAMECORE_SIGNING_PASSPHRASE")
+    signingConfigs {
+        getByName("debug") {
+            if (signingStore.exists() && !signingPassphrase.isNullOrEmpty()) {
+                storeFile = signingStore
+                storePassword = signingPassphrase
+                keyAlias = "gamecore"
+                keyPassword = signingPassphrase
+            }
+        }
     }
     buildTypes {
         getByName("release") {

@@ -63,6 +63,9 @@ Only a fixed list of read-only commands can run; the one free argument, a surfac
 
 Ping on the dashboard is the same TCP connect time and is measured only while the dashboard is on screen.
 
+## Installing updates
+A new APK installs over the old one only if both carry the same signing key and the new `versionCode` is higher. CI signs with a fixed key kept encrypted in `signing/` (see `signing/README.md`); the one secret it needs is `GAMECORE_SIGNING_PASSPHRASE` (GitHub repository, Settings, Secrets and variables, Actions). Every CI run prints the APK's certificate fingerprint, and fails if it is not the GameCore key. A run without the secret still builds, with a warning, but its APK cannot update an install made from a different key. Builds signed with a different key (every earlier CI build) must be uninstalled once; that clears the app's settings and permissions.
+
 ## Build
 Requires JDK 17 and Android SDK Platform 36. Run `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`). The lightweight launcher downloads Gradle 8.13 on first use.
 

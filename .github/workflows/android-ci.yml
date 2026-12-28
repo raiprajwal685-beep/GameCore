@@ -20,10 +20,37 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
+      - name: Prepare signing key
+        env:
+          GAMECORE_SIGNING_PASSPHRASE: ${{ secrets.GAMECORE_SIGNING_PASSPHRASE }}
+        run: |
+          if [ -z "$GAMECORE_SIGNING_PASSPHRASE" ]; then
+            echo "::warning title=No stable signing key::The secret GAMECORE_SIGNING_PASSPHRASE is not set, so this APK is signed with a random key and cannot update an earlier install. See the README, Installing updates."
+            exit 0
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:GAMECORE_SIGNING_PASSPHRASE \
+            -in signing/gamecore-signing.enc -out signing/gamecore.keystore
       - name: Build debug APK
+        env:
+          GAMECORE_SIGNING_PASSPHRASE: ${{ secrets.GAMECORE_SIGNING_PASSPHRASE }}
         run: gradle assembleDebug
+      - name: Check the signing certificate
+        env:
+          GAMECORE_SIGNING_PASSPHRASE: ${{ secrets.GAMECORE_SIGNING_PASSPHRASE }}
+        run: |
+          APKSIGNER=$(ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner | sort -V | tail -n 1)
+          REPORT=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)
+          ACTUAL=$(sed -n 's/.*certificate SHA-256 digest: *//p' <<< "$REPORT" | head -n 1)
+          echo "APK signing certificate SHA-256: $ACTUAL"
+          if [ -z "$GAMECORE_SIGNING_PASSPHRASE" ]; then exit 0; fi
+          EXPECTED=$(tr -d '[:space:]' < signing/EXPECTED_SHA256)
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error title=Wrong signing key::The APK is not signed with the GameCore key (expected $EXPECTED). It would not install as an update."
+            exit 1
+          fi
+          echo "Signed with the GameCore key: this APK installs over earlier builds signed with it."
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: GameCore-debug-v1.0.12
+          name: GameCore-debug-v1.0.13
           path: app/build/outputs/apk/debug/app-debug.apk

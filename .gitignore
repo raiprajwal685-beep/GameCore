@@ -24,7 +24,7 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore files (signing/gamecore.keystore is the decrypted key CI writes; only the encrypted .enc is committed)
 *.jks
 *.keystore
 
