@@ -26,6 +26,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.gamecore.booster.PingProbe
 import com.gamecore.overlay.GameOverlayService
+import com.gamecore.perf.PerfReading
+import com.gamecore.perf.PerfSampler
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.OverlayController
 import com.gamecore.runtime.TelemetryReader
@@ -144,6 +146,17 @@ fun DashboardScreen() {
             delay(3_000L)
         }
     }
+    // CPU and GPU load need Shizuku or root; without them the tiles stay dashes and say why when tapped.
+    val perfSampler = remember { PerfSampler() }
+    var perfReading by remember { mutableStateOf<PerfReading?>(null) }
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        while (true) {
+            perfReading = withContext(Dispatchers.IO) { runCatching { perfSampler.sample(null) }.getOrNull() }
+            delay(2_000L)
+        }
+    }
+    val shownStatus = remember(liveStatus, perfReading) { withPerf(liveStatus, perfReading) }
     LaunchedEffect(resumed) { if (resumed) usageAccess = withContext(Dispatchers.IO) { foregroundTracker.hasUsageAccess() } }
     LaunchedEffect(resumed, usageAccess, apps) {
         if (resumed && usageAccess) while (true) {
@@ -219,7 +232,7 @@ fun DashboardScreen() {
                 }
             },
             overlayOn = overlayOn,
-            liveStatus = liveStatus
+            liveStatus = shownStatus
         )
         return
     }
@@ -260,16 +273,28 @@ fun DashboardScreen() {
     }
 }
 
-/** PING is a TCP connect time, TEMP the battery sensor. CPU and GPU stay dashes when Android hides them. */
+/** PING is a TCP connect time, TEMP the battery sensor. CPU and GPU come from [withPerf]. */
 private fun readLiveStatus(context: Context): Map<String, String> {
     val telemetry = runCatching { TelemetryReader.read(context) }.getOrNull()
     val ping = PingProbe.measureMs()
     return mapOf(
         "PING" to (ping?.let { "$it ms" } ?: "—"),
-        "TEMP" to (telemetry?.batteryTemperatureC?.let { String.format(Locale.US, "%.1f°", it) } ?: "—"),
-        "CPU" to (telemetry?.cpuUsagePercent?.let { "$it%" } ?: "—"),
-        "GPU" to "—"
+        "TEMP" to (telemetry?.batteryTemperatureC?.let { String.format(Locale.US, "%.1f°", it) } ?: "—")
     )
+}
+
+/**
+ * Adds CPU and GPU load from the privileged readout. A value that could not be read stays a dash
+ * and carries its reason under CPU_NOTE / GPU_NOTE, which the tile shows when tapped.
+ */
+private fun withPerf(status: Map<String, String>, reading: PerfReading?): Map<String, String> {
+    if (reading == null) return status
+    val out = LinkedHashMap(status)
+    out["CPU"] = reading.cpuPercent?.let { "$it%" } ?: "—"
+    out["GPU"] = reading.gpuPercent?.let { "$it%" } ?: "—"
+    reading.cpuNote?.takeIf { reading.cpuPercent == null }?.let { out["CPU_NOTE"] = it }
+    reading.gpuNote?.takeIf { reading.gpuPercent == null }?.let { out["GPU_NOTE"] = it }
+    return out
 }
 
 @Composable

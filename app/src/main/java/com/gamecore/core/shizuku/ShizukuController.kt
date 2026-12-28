@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import com.gamecore.BuildConfig
+import com.gamecore.perf.PerfCommands
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,6 +114,21 @@ object ShizukuController {
     /** Returns one package's Game Mode to the system default. Blocking: worker thread only. */
     fun resetGameMode(packageName: String): Pair<Boolean, String> =
         callGameMode { it.resetGameMode(packageName) }
+
+    /**
+     * Runs one read-only performance probe through the Shizuku identity. Blocking: worker thread
+     * only. A failed call returns ok = false with the reason, never throws.
+     */
+    fun probe(probeId: String, argument: String): PerfCommands.Result {
+        val service = remoteService ?: return PerfCommands.Result(false, "Shizuku service is not connected.")
+        return try {
+            PerfCommands.decode(service.runProbe(probeId, argument))
+        } catch (error: Exception) {
+            remoteService = null
+            mutableStatus.value = ShizukuStatus.CONNECTING
+            PerfCommands.Result(false, "Shizuku call failed: ${error.message.orEmpty()}")
+        }
+    }
 
     private fun callGameMode(call: (IGameCoreShizukuService) -> String): Pair<Boolean, String> {
         val service = remoteService ?: return Pair(false, "Shizuku service is not connected.")

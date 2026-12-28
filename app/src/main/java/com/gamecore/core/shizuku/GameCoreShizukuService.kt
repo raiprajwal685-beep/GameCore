@@ -3,6 +3,7 @@ package com.gamecore.core.shizuku
 import android.system.Os
 import androidx.annotation.Keep
 import com.gamecore.booster.GameModeCommands
+import com.gamecore.perf.PerfCommands
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,6 +42,9 @@ class GameCoreShizukuService : IGameCoreShizukuService.Stub() {
 
     override fun resetGameMode(packageName: String): String =
         formatGameModeResult(GameModeCommands.run(GameModeCommands.planReset(packageName), asRoot = false))
+
+    override fun runProbe(probeId: String, argument: String): String =
+        PerfCommands.encode(PerfCommands.run(probeId, argument, asRoot = false))
 
     private fun formatGameModeResult(result: GameModeCommands.Exec): String =
         (if (result.ok) "ok: " else "error: ") + result.detail

@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.SystemClock
@@ -47,6 +48,8 @@ import com.gamecore.booster.BoosterEngine
 import com.gamecore.booster.PingProbe
 import com.gamecore.capture.CaptureActivity
 import com.gamecore.capture.ScreenRecorderService
+import com.gamecore.perf.PerfReading
+import com.gamecore.perf.PerfSampler
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.GameMode
@@ -66,8 +69,9 @@ import kotlin.math.roundToInt
  * Every layout uses a WRAP_CONTENT window (the Core side panels are full height), so transparent
  * areas stay touchable for the game. Collapsing any layout leaves one slim, draggable trigger.
  * Window roots must always be sized ViewGroups: a bare View root grows to fill the screen.
- * Telemetry that Android does not expose to a normal app (FPS, CPU, GPU) shows a dash instead
- * of an invented number.
+ * FPS, frame time, CPU and GPU load are not readable by a normal app, so they come from Shizuku
+ * or root (see the perf package). Without either, or when the phone does not expose a value, the
+ * readout shows a dash and tapping it says why, never an invented number.
  */
 class GameOverlayService : Service() {
     private lateinit var windows: WindowManager
@@ -83,6 +87,13 @@ class GameOverlayService : Service() {
     private var hudView: TextView? = null
     private var pingBusy = false
     private val pingWorker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    // Real FPS, frame time, CPU and GPU load, read through Shizuku or root on its own worker.
+    private val perfSampler = PerfSampler()
+    private val perfWorker: ExecutorService = Executors.newSingleThreadExecutor()
+    private var perf = PerfReading()
+    private var perfBusy = false
+    private var perfAt = 0L
 
     // Mode colours and animation bookkeeping, see the Accent section.
     private val modeCards = HashMap<GameMode, FeatureCard>()
@@ -135,6 +146,7 @@ class GameOverlayService : Service() {
         STOPWATCH("Stopwatch", "Stopwatch", OverlayIcons.STOPWATCH, false),
         BOOST("Boost", "Boost", OverlayIcons.BOOST, false),
         PING("Ping", "Ping", OverlayIcons.PING, false),
+        FPS("FPS and load readout", "FPS", OverlayIcons.PULSE, false),
         FLASH("Flashlight", "Torch", OverlayIcons.FLASH, false),
         ROTATION("Rotation lock", "Rotation", OverlayIcons.ROTATE, false),
         MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false)
@@ -437,6 +449,7 @@ class GameOverlayService : Service() {
         syncMode()
         runRefreshers()
         watchSession()
+        requestPerf()
     }
 
     private fun runRefreshers() {
@@ -476,6 +489,7 @@ class GameOverlayService : Service() {
         Tool.COUNTER -> tools.counterVisible()
         Tool.RECORD -> ScreenRecorderService.recordingSince != 0L
         Tool.PING -> tools.pingOn
+        Tool.FPS -> tools.perfOn
         Tool.FLASH -> controls.isTorchOn()
         Tool.ROTATION -> controls.isRotationLocked()
         Tool.MAX_BRIGHT -> controls.isMaxBrightness()
@@ -494,6 +508,7 @@ class GameOverlayService : Service() {
             Tool.RECORD -> if (ScreenRecorderService.recordingSince != 0L) stopRecording() else capture(screenshot = false)
             Tool.BOOST -> boostNow()
             Tool.PING -> togglePing()
+            Tool.FPS -> togglePerf()
             Tool.FLASH -> when {
                 !controls.hasTorch() -> toast("This phone has no flashlight")
                 !controls.toggleTorch() -> toast("The flashlight is in use by another app")
@@ -651,6 +666,99 @@ class GameOverlayService : Service() {
         runCatching {
             RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))?.play()
         }
+    }
+
+    // FPS, frame time, CPU and GPU: sampled only while someone can see them ---------------------------
+
+    private fun togglePerf() {
+        if (tools.togglePerf()) {
+            toast("FPS readout is on. It needs Shizuku or root to read the numbers.")
+            perfAt = 0L
+            requestPerf()
+        } else {
+            tools.setPerf(null, null)
+        }
+    }
+
+    /** The readout is visible when the panels are open or the floating FPS readout is on. */
+    private fun wantPerf(): Boolean = (panelsOpen && roots.isNotEmpty()) || tools.perfOn
+
+    private fun screenOn(): Boolean =
+        runCatching { (getSystemService(POWER_SERVICE) as PowerManager).isInteractive }.getOrDefault(true)
+
+    private fun requestPerf() {
+        if (perfBusy || destroyed || ending || !wantPerf() || !screenOn()) return
+        val clock = now()
+        if (perfAt != 0L && clock - perfAt < PERF_MIN_GAP_MS) return
+        perfBusy = true
+        perfAt = clock
+        val game = gamePackage
+        perfWorker.execute {
+            val reading = runCatching { perfSampler.sample(game) }
+                .getOrElse { PerfReading(fpsNote = "Reading failed", cpuNote = "Reading failed", gpuNote = "Reading failed") }
+            handler.post {
+                perfBusy = false
+                if (destroyed) return@post
+                perf = reading
+                if (tools.perfOn) tools.setPerf(perfHudFps(reading), perfHudLoad(reading))
+                runRefreshers()
+                updateHud()
+            }
+        }
+    }
+
+    private fun perfHudFps(r: PerfReading): String {
+        val fps = r.fps ?: return r.fpsNote ?: DASH
+        val frame = r.frameMs
+        return if (frame != null) "${fps.roundToInt()}  \u00b7  ${oneDecimal(frame)} ms" else fps.roundToInt().toString()
+    }
+
+    private fun perfHudLoad(r: PerfReading): String? {
+        if (r.cpuPercent == null && r.gpuPercent == null) return null
+        return "CPU ${pct(r.cpuPercent)}  \u00b7  GPU ${pct(r.gpuPercent)}"
+    }
+
+    private fun oneDecimal(value: Float): String = String.format(Locale.US, "%.1f", value)
+
+    private fun fpsText(): String = perf.fps?.let { it.roundToInt().toString() } ?: DASH
+
+    private fun frameMsText(): String = perf.frameMs?.let { oneDecimal(it) } ?: DASH
+
+    /** 0..1 position of the FPS on a dial that tops out at the screen's refresh rate (60 if unknown). */
+    private fun fpsFraction(): Float? = perf.fps?.let { (it / (perf.refreshHz ?: 60f)).coerceIn(0f, 1f) }
+
+    private fun fraction(percent: Int?): Float? = percent?.let { it / 100f }
+
+    /** Tap on a readout: what each number is and, for a dash, the reason. */
+    private fun explainPerf() {
+        val r = perf
+        if (r.takenAtMs == 0L) {
+            toast("Reading the phone, one moment")
+            return
+        }
+        val lines = ArrayList<String>()
+        lines.add(
+            if (r.fps != null) {
+                val frame = r.frameMs
+                "FPS ${r.fps.roundToInt()}" + if (frame != null) {
+                    ", frame ${oneDecimal(frame)} ms, worst ${oneDecimal(r.worstFrameMs ?: frame)} ms"
+                } else {
+                    ""
+                }
+            } else {
+                "FPS: " + (r.fpsNote ?: "not available")
+            }
+        )
+        lines.add(
+            if (r.cpuPercent != null) {
+                "CPU ${r.cpuPercent}%" + (r.busiestCorePercent?.let { ", busiest core $it%" } ?: "")
+            } else {
+                "CPU: " + (r.cpuNote ?: "not available")
+            }
+        )
+        lines.add(if (r.gpuPercent != null) "GPU ${r.gpuPercent}%" else "GPU: " + (r.gpuNote ?: "not available"))
+        r.via?.let { lines.add("Read through $it") }
+        toast(lines.joinToString("\n"), long = true)
     }
 
     // Floating readout for the running tools, kept on screen whatever layout is showing ------------
@@ -1641,6 +1749,8 @@ class GameOverlayService : Service() {
         kit.pop.add(temperature)
         addReadout(region, temperature, CORE_LEFT_GAUGE_W, 16, true, followers, topMarginDp = 2)
 
+        addReadout(region, perfStrip(kit), CORE_LEFT_GAUGE_W, 41, true, followers, topMarginDp = 6)
+
         val modeButton = ModeChip(this, CORE_LEFT_GAUGE_W.toFloat(), 26f)
         modeButton.contentDescription = "Performance mode, tap to change"
         modeButton.setOnClickListener { showModePicker() }
@@ -1660,6 +1770,35 @@ class GameOverlayService : Service() {
         volumeBox.addView(volumeWedge, LinearLayout.LayoutParams(dp(CORE_WEDGE_W), MATCH))
         addReadout(region, volumeBox, CORE_LEFT_GAUGE_W, 0, true, followers, taperDp = CORE_WEDGE_TAPER, topMarginDp = 8)
         return column
+    }
+
+    /** FPS, CPU and GPU side by side. Tap for the details or the reason a value is a dash. */
+    private fun perfStrip(kit: IntroKit): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        fun cell(label: String, weight: Float, value: () -> String, sub: () -> String) {
+            val column = LinearLayout(this)
+            column.orientation = LinearLayout.VERTICAL
+            val name = tv(label, 8.5f, Pal.MUTED, true, 0.12f)
+            val number = tv(value(), 15f, Color.WHITE, true)
+            val small = tv(sub(), 8.5f, Pal.MUTED)
+            live {
+                number.text = value()
+                small.text = sub()
+            }
+            column.addView(name, LinearLayout.LayoutParams(MATCH, dp(11)))
+            column.addView(number, LinearLayout.LayoutParams(MATCH, dp(19)))
+            column.addView(small, LinearLayout.LayoutParams(MATCH, dp(11)))
+            column.contentDescription = label
+            column.setOnClickListener { explainPerf() }
+            row.addView(column, LinearLayout.LayoutParams(0, MATCH, weight))
+            kit.pop.add(column)
+        }
+        cell("FPS", 1.1f, { fpsText() }, { perf.frameMs?.let { oneDecimal(it) + "ms" } ?: "" })
+        cell("CPU", 1f, { pct(perf.cpuPercent) }, { perf.busiestCorePercent?.let { "max $it%" } ?: "" })
+        cell("GPU", 1f, { pct(perf.gpuPercent) }, { "" })
+        return row
     }
 
     private fun coreRightContent(kit: IntroKit, followers: MutableList<Follower>): View {
@@ -1796,21 +1935,39 @@ class GameOverlayService : Service() {
     }
 
     private fun compactMonitor(c: FrameLayout) {
-        c.put(tv(DASH, 30f, Color.WHITE, true), 0, 0, 52, 40)
+        val fpsValue = tv(fpsText(), 27f, Color.WHITE, true)
+        live { fpsValue.text = fpsText() }
+        fpsValue.setOnClickListener { explainPerf() }
+        c.put(fpsValue, 0, 0, 52, 40)
         c.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 50, 14, 40, 16)
         c.put(modeChip(116, 22, 9f), 100, 2, 116, 22)
-        c.put(tv("FRAME $DASH ms", 10f, Pal.MUTED, false, 0f, Gravity.END or Gravity.CENTER_VERTICAL), 100, 28, 116, 14)
+        val frameLine = tv("", 10f, Pal.MUTED, false, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
+        live { frameLine.text = "FRAME ${frameMsText()} ms" }
+        c.put(frameLine, 100, 28, 116, 14)
 
         listOf("CPU", "GPU", "RAM").forEachIndexed { index, name ->
             val y = 52 + index * 28
-            c.put(tv(name, 11f, Pal.CRIMSON_LIGHT, true, 0.1f), 0, y, 34, 24)
+            val label = tv(name, 11f, Pal.CRIMSON_LIGHT, true, 0.1f)
+            c.put(label, 0, y, 34, 24)
             val bar = SegmentBar(this)
             val value = tv(DASH, 12f, Color.WHITE, true, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
-            if (name == "RAM") {
-                live {
+            when (name) {
+                "CPU" -> live {
+                    bar.fraction = fraction(perf.cpuPercent)
+                    value.text = pct(perf.cpuPercent)
+                }
+                "GPU" -> live {
+                    bar.fraction = fraction(perf.gpuPercent)
+                    value.text = pct(perf.gpuPercent)
+                }
+                else -> live {
                     bar.fraction = snap.ramUsedFraction
                     value.text = gb(snap.ramUsedGb)
                 }
+            }
+            if (name != "RAM") {
+                label.setOnClickListener { explainPerf() }
+                value.setOnClickListener { explainPerf() }
             }
             c.put(bar, 38, y + 5, 128, 14)
             c.put(value, 168, y, 48, 24)
@@ -1913,15 +2070,32 @@ class GameOverlayService : Service() {
         val fps = LinearLayout(this)
         fps.orientation = LinearLayout.HORIZONTAL
         fps.gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-        fps.addView(tv(DASH, 44f, Color.WHITE, true), LinearLayout.LayoutParams(WRAP, WRAP))
+        val fpsBig = tv(fpsText(), 44f, Color.WHITE, true)
+        live { fpsBig.text = fpsText() }
+        fps.addView(fpsBig, LinearLayout.LayoutParams(WRAP, WRAP))
         val fpsLabelParams = LinearLayout.LayoutParams(WRAP, WRAP)
         fpsLabelParams.marginStart = dp(6)
         fps.addView(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.22f), fpsLabelParams)
         dock.put(fps, 214, 48, 212, 52)
-        dock.put(tv("FRAME $DASH ms", 11f, Pal.MUTED, false, 0.05f, Gravity.CENTER), 214, 102, 212, 16)
+        fps.setOnClickListener { explainPerf() }
+        val frameLine = tv("", 11f, Pal.MUTED, false, 0.05f, Gravity.CENTER)
+        live { frameLine.text = "FRAME ${frameMsText()} ms" }
+        dock.put(frameLine, 214, 102, 212, 16)
 
-        dock.put(RingGauge(this, "CPU"), 18, 48, 64, 64)
-        dock.put(RingGauge(this, "GPU"), 90, 48, 64, 64)
+        val cpuRing = RingGauge(this, "CPU")
+        live {
+            cpuRing.fraction = fraction(perf.cpuPercent)
+            cpuRing.valueText = pct(perf.cpuPercent)
+        }
+        cpuRing.setOnClickListener { explainPerf() }
+        dock.put(cpuRing, 18, 48, 64, 64)
+        val gpuRing = RingGauge(this, "GPU")
+        live {
+            gpuRing.fraction = fraction(perf.gpuPercent)
+            gpuRing.valueText = pct(perf.gpuPercent)
+        }
+        gpuRing.setOnClickListener { explainPerf() }
+        dock.put(gpuRing, 90, 48, 64, 64)
         val summary = tv("", 10.5f, Pal.TEXT)
         live { summary.text = "RAM ${gb(snap.ramUsedGb)}  \u00b7  BAT ${pct(snap.batteryPercent)}  \u00b7  ${temp(snap.batteryTempC)}" }
         dock.put(summary, 18, 118, 192, 16)
@@ -1985,7 +2159,7 @@ class GameOverlayService : Service() {
         bar.put(inner, 0, 0, 700, 128)
 
         bar.put(
-            statsRow(listOf<Pair<String, () -> String>>("CPU" to { DASH }, "GPU" to { DASH }, "RAM" to { gb(snap.ramUsedGb) })),
+            statsRow(listOf<Pair<String, () -> String>>("CPU" to { pct(perf.cpuPercent) }, "GPU" to { pct(perf.gpuPercent) }, "RAM" to { gb(snap.ramUsedGb) })),
             24, 8, 200, 20
         )
         bar.put(
@@ -2003,7 +2177,13 @@ class GameOverlayService : Service() {
         bar.put(switchButton(36), 206, 48, 36, 36)
         bar.put(closeButton(36), 458, 48, 36, 36)
 
-        bar.put(FpsDial(this), 230, 4, 240, 94)
+        val dial = FpsDial(this)
+        live {
+            dial.fraction = fpsFraction()
+            dial.valueText = fpsText()
+        }
+        dial.setOnClickListener { explainPerf() }
+        bar.put(dial, 230, 4, 240, 94)
         bar.put(modeChip(150, 20, 9.5f), 275, 102, 150, 20)
         bar.put(accentBar(), 44, 125, 106, 3)
         bar.put(accentBar(), 550, 125, 106, 3)
@@ -2028,6 +2208,7 @@ class GameOverlayService : Service() {
         if (!ending) worker.execute { runCatching { booster.stop() } }
         worker.shutdown()
         pingWorker.shutdown()
+        perfWorker.shutdownNow()
         super.onDestroy()
     }
 
@@ -2080,6 +2261,7 @@ class GameOverlayService : Service() {
         private const val MORPH_MS = 520L
         private const val SWEEP_MS = 560L
         private const val PING_MS = 2500L
+        private const val PERF_MIN_GAP_MS = 1200L
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L

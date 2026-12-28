@@ -95,6 +95,25 @@ internal class ToolState {
         pingMeasured = true
     }
 
+    // Performance readout (FPS, frame time, CPU and GPU) ------------------------------------------
+    var perfOn = false
+        private set
+    private var perfFps: String? = null
+    private var perfLoad: String? = null
+
+    fun togglePerf(): Boolean {
+        perfOn = !perfOn
+        perfFps = null
+        perfLoad = null
+        return perfOn
+    }
+
+    /** Text for the floating readout; either may be null while a value is unavailable. */
+    fun setPerf(fps: String?, load: String?) {
+        perfFps = fps
+        perfLoad = load
+    }
+
     // Readout -----------------------------------------------------------------------------------
 
     /** Everything that is active right now, in a fixed order. Empty means the readout is hidden. */
@@ -115,6 +134,10 @@ internal class ToolState {
                 else -> "$pingMs ms"
             }
             out.add(HudLine("PING", value))
+        }
+        if (perfOn) {
+            out.add(HudLine("FPS", perfFps ?: "\u2026"))
+            perfLoad?.let { out.add(HudLine("LOAD", it)) }
         }
         return out
     }

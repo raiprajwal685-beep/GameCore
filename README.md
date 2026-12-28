@@ -28,7 +28,7 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 
 **Performance mode** is picked in the overlay (mode cards in Core, the mode chip in the other layouts). It is saved, shown read-only on the dashboard, and applied to the running game through Android's Game Mode when Shizuku or root is available. Each mode has its own colour (Overclock red, Diablo orange, Performance amber, Standard blue, Power Saver green, Ultra Power Saver teal); the overlay fades to it with a sweep down the panel edge, and plays a short startup animation when it opens. Animations follow the system animation setting.
 
-**Readings:** battery, battery temperature and RAM.
+**Readings:** battery, battery temperature and RAM. With Shizuku or root also FPS, frame time, CPU load and GPU load, see below.
 
 **Tools** (Core shows all of them, the other layouts the first six). Everything a tool changes is put back when the session ends.
 
@@ -37,6 +37,7 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 | Screenshot, Record | Android's capture consent applies. The panels tuck away first so they are not in the picture. Screenshots go to Pictures/GameCore and recordings to Movies/GameCore. |
 | Timer | Countdown with presets; vibrates and plays the notification sound at zero. Long press cancels. |
 | Stopwatch, Counter | Shown on a small floating readout you can drag. Long press resets. |
+| FPS readout | Floating FPS, frame time, CPU and GPU line you can drag, for when the panels are tucked away. Needs Shizuku or root. |
 | Ping | TCP connect time to `1.1.1.1:443` every few seconds while it is on. No data is sent. |
 | Flashlight | Camera torch, no permission needed. |
 | Rotation lock, Max brightness | Need "Modify system settings". The previous setting comes back when the session ends. |
@@ -44,7 +45,21 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 | DND, Vibration | Do Not Disturb needs its access grant; vibration switches the ringer mode. |
 | Energy Cube (Boost) | Runs the background trim once and reports what was really freed. |
 
-Volume and brightness have sliders. Not available to a normal app, so shown as a dash: FPS, CPU and GPU usage. Small-popup blocking is not built (it needs a notification listener).
+Volume and brightness have sliders. Small-popup blocking is not built (it needs a notification listener).
+
+### FPS, frame time, CPU and GPU load
+
+Android does not let a normal app read these (since Android 8), so GameCore reads them through the same two privileged paths as the booster: Shizuku first, then root. With neither, or when the phone does not expose a value, the readout is a dash and tapping it says why. A number is never made up.
+
+| Reading | Where it comes from |
+| --- | --- |
+| FPS, frame time | SurfaceFlinger's frame timestamps for the game's surface (`dumpsys SurfaceFlinger --latency`). FPS is the frames shown in the newest second, frame time the average gap between them, "worst" the longest gap (a stutter shows up there). A paused game reads 0. Works for the game launched from GameCore, because that is how the package is known. |
+| CPU load | Difference between two `/proc/stat` readings: overall load and the busiest core. The first reading after a pause says "measuring". |
+| GPU load | A vendor load file when the phone has one the shell may read (Adreno `kgsl`, some Mali and MediaTek phones). Many phones have none, and then it stays a dash. |
+
+Only a fixed list of read-only commands can run; the one free argument, a surface name, must pass a strict character check. Sampling happens about every 1.5 s, only while the panels are open or the FPS readout is on and the screen is on.
+
+**Checked so far:** the parsers and the sampling logic run against sample output on a computer (72 checks, including stutter, paused games, wrong clocks and rejected input). **Not yet checked on a phone:** the exact text SurfaceFlinger prints differs between Android versions and makers, and some builds report no frames for some surfaces. If that happens on your phone the FPS stays a dash with a reason, and the output of the failing phone is what is needed to fix it.
 
 Ping on the dashboard is the same TCP connect time and is measured only while the dashboard is on screen.
 

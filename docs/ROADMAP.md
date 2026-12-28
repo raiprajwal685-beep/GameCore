@@ -14,5 +14,6 @@
 - [x] Change the performance mode from the overlay, with per-mode colours and animations.
 - [x] Custom dashboard background (picture or video), per game or for all games.
 - [ ] Notification listener for small popups.
-- [ ] Verified FPS, CPU and GPU sources.
+- [x] FPS, frame time, CPU and GPU load through Shizuku or root, with dashes and reasons when unavailable (parsers tested on sample output).
+- [ ] Check the FPS, CPU and GPU readouts on real phones and add more GPU sources.
 - [ ] Dual Energy Rail overlay and device testing.

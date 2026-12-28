@@ -230,13 +230,19 @@ fun GameCoreDashboard(
                 SectionEyebrow("LIVE STATUS", scale.value)
                 Spacer(Modifier.height(u(5)))
                 val statusItems = listOf("PING", "TEMP", "CPU", "GPU").map { it to (liveStatus[it] ?: "—") }
+                val statusContext = LocalContext.current
                 Column(verticalArrangement = Arrangement.spacedBy(u(5))) {
                     statusItems.chunked(2).forEach { rowItems ->
                         Row(horizontalArrangement = Arrangement.spacedBy(u(6))) {
                             rowItems.forEach { (label, value) ->
+                                // A dash with a known reason can be tapped to read it.
+                                val note = if (value == "—") liveStatus[label + "_NOTE"] else null
                                 Column(
                                     Modifier.weight(1f).height(u(43))
                                         .clip(CutCornerShapeSmall).background(Color.White.copy(alpha = .055f))
+                                        .clickable(enabled = note != null) {
+                                            android.widget.Toast.makeText(statusContext, "$label: $note", android.widget.Toast.LENGTH_LONG).show()
+                                        }
                                         .padding(horizontal = u(7), vertical = u(4)),
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
