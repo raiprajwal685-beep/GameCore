@@ -12,6 +12,7 @@
 - [ ] Verify `cmd game` syntax on real devices and add per-game booster options.
 - [x] Overlay tools that really work: timer, stopwatch, counter, ping, flashlight, rotation lock, max brightness, mute.
 - [x] Change the performance mode from the overlay, with per-mode colours and animations.
+- [x] Custom dashboard background (picture or video), per game or for all games.
 - [ ] Notification listener for small popups.
 - [ ] Verified FPS, CPU and GPU sources.
 - [ ] Dual Energy Rail overlay and device testing.

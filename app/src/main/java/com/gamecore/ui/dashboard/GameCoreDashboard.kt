@@ -1,18 +1,23 @@
 package com.gamecore.ui.dashboard
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,10 +26,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +78,10 @@ private fun GameMode.note(): String = when (this) {
  * [currentMode] is the saved mode. It is read-only here: the mode is changed from the in-game
  * overlay. [gameDetails] holds the real package data of the selected game; the caller loads it
  * when [onGameSelected] reports a new selection.
+ *
+ * [background] is the picture or video behind the whole screen: the selected game's own if it has
+ * one, else the all-games one. The Background panel reports picks and removals through
+ * [onPickBackground] and [onClearBackground] (`forAll` false means the selected game).
  */
 @Composable
 fun GameCoreDashboard(
@@ -87,7 +98,12 @@ fun GameCoreDashboard(
     currentMode: GameMode = GameMode.STANDARD,
     gameDetails: GameDetails? = null,
     hasUsageAccess: Boolean = false,
-    onGameSelected: (String?) -> Unit = {}
+    onGameSelected: (String?) -> Unit = {},
+    background: BackgroundMedia? = null,
+    gameHasOwnBackground: Boolean = false,
+    allGamesHaveBackground: Boolean = false,
+    onPickBackground: (forAll: Boolean) -> Unit = {},
+    onClearBackground: (forAll: Boolean) -> Unit = {}
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
     val hasGame = games.getOrNull(selectedGame) != null || activeGame != null
@@ -96,6 +112,7 @@ fun GameCoreDashboard(
     LaunchedEffect(selectedGame, games) { onGameSelected(games.getOrNull(selectedGame)) }
     // The tint follows the saved mode and fades to the new one when the overlay changes it.
     val modeTint by animateColorAsState(currentMode.tint(), tween(520), label = "modeTint")
+    var backgroundPanelOpen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(GcBg)) {
         val scale = minOf(maxWidth / 960f, maxHeight / 432f)
@@ -103,6 +120,10 @@ fun GameCoreDashboard(
         val panelHeight = maxHeight - u(96)
         val leftWidth = u(252)
         val rightWidth = u(216)
+
+        // Custom picture or video, dimmed so the controls stay readable on top of it.
+        BackgroundMediaLayer(background, Modifier.fillMaxSize())
+        if (background != null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .4f)))
 
         // Faceted crimson ambient background from the original artboard.
         Box(Modifier.fillMaxSize().background(
@@ -143,6 +164,9 @@ fun GameCoreDashboard(
             }
             TextButton(onClick = onBooster, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
                 Text("BOOST", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { backgroundPanelOpen = true }, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
+                Text("BACKGROUND", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = onLibrary, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
                 Text("LIBRARY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
@@ -227,6 +251,13 @@ fun GameCoreDashboard(
         }
 
         // Centre: the real details of the selected game, and the saved mode (changed in the overlay).
+        // No box around them: a soft dark glow behind the text keeps it readable over any background.
+        if (background != null) {
+            Box(
+                Modifier.align(Alignment.Center).offset(x = u(-18), y = u(-4)).size(u(380), u(300))
+                    .background(Brush.radialGradient(listOf(Color.Black.copy(alpha = .5f), Color.Transparent)))
+            )
+        }
         GameDetailsCard(
             name = selectedGameName,
             hasGame = hasGame,
@@ -285,6 +316,53 @@ fun GameCoreDashboard(
         ) {
             Text("↶  SYSTEM SETTINGS RESTORE ON EXIT", color = GcMuted, fontSize = (9 * scale.value).sp, letterSpacing = (.6 * scale.value).sp)
         }
+
+        // Background panel: a picture or video for the selected game, or for all games. Outside tap closes it.
+        AnimatedVisibility(visible = backgroundPanelOpen, enter = fadeIn(tween(160)), exit = fadeOut(tween(120)), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .6f)).clickable { backgroundPanelOpen = false })
+                val gameName = games.getOrNull(selectedGame)
+                Column(
+                    Modifier.align(Alignment.Center).width(u(430))
+                        .clip(CutCornerShapeLarge)
+                        .background(Brush.linearGradient(listOf(Color(0xF2200D15), Color(0xF2120A0E))))
+                        .border(1.dp, GcBright.copy(alpha = .5f), CutCornerShapeLarge)
+                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                        .padding(u(18)),
+                    verticalArrangement = Arrangement.spacedBy(u(10))
+                ) {
+                    SectionEyebrow("BACKGROUND", scale.value)
+                    Text("Pick a picture or a video. Videos play muted and loop.", color = GcMuted, fontSize = (10 * scale.value).sp)
+                    BackgroundRow(
+                        title = "THIS GAME",
+                        detail = when {
+                            gameName == null -> "Select a game on the left first"
+                            gameHasOwnBackground -> "$gameName has its own background"
+                            allGamesHaveBackground -> "$gameName uses the all-games background"
+                            else -> "Nothing set for $gameName"
+                        },
+                        enabled = gameName != null,
+                        hasCustom = gameHasOwnBackground,
+                        scale = scale.value,
+                        onChoose = { backgroundPanelOpen = false; onPickBackground(false) },
+                        onRemove = { onClearBackground(false) }
+                    )
+                    BackgroundRow(
+                        title = "ALL GAMES",
+                        detail = if (allGamesHaveBackground) "Shown for every game without its own" else "Nothing set",
+                        enabled = true,
+                        hasCustom = allGamesHaveBackground,
+                        scale = scale.value,
+                        onChoose = { backgroundPanelOpen = false; onPickBackground(true) },
+                        onRemove = { onClearBackground(true) }
+                    )
+                    Text(
+                        "The file is copied into GameCore's private storage (up to 250 MB), so it still works if you delete the original.",
+                        color = GcMuted.copy(alpha = .8f), fontSize = (9 * scale.value).sp
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -308,13 +386,9 @@ private fun GameDetailsCard(
     modifier: Modifier
 ) {
     fun u(value: Int): Dp = (value * scale).dp
-    Column(
-        modifier
-            .clip(CutCornerShapeLarge)
-            .background(Brush.linearGradient(listOf(Color(0x55200D15), Color(0x30140A10), Color(0x33180812))))
-            .border(1.dp, tint.copy(alpha = .75f), CutCornerShapeLarge)
-            .padding(horizontal = u(16), vertical = u(13))
-    ) {
+    val textShadow = Shadow(Color.Black.copy(alpha = .9f), Offset(0f, 2f), 7f)
+    CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(shadow = textShadow)) {
+    Column(modifier.padding(horizontal = u(6), vertical = u(6))) {
         SectionEyebrow("GAME DETAILS", scale)
         Spacer(Modifier.height(u(9)))
         if (!hasGame) {
@@ -383,6 +457,53 @@ private fun GameDetailsCard(
         Spacer(Modifier.height(u(3)))
         Text(mode.note(), color = GcMuted, fontSize = (9 * scale).sp)
         Text("Change it from the in-game overlay.", color = GcMuted.copy(alpha = .75f), fontSize = (9 * scale).sp)
+    }
+    }
+}
+
+/** One line of the Background panel: what is set, and the buttons to change or remove it. */
+@Composable
+private fun BackgroundRow(
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    hasCustom: Boolean,
+    scale: Float,
+    onChoose: () -> Unit,
+    onRemove: () -> Unit
+) {
+    fun u(value: Int): Dp = (value * scale).dp
+    Row(
+        Modifier.fillMaxWidth().clip(CutCornerShapeSmall).background(Color.White.copy(alpha = .06f)).padding(horizontal = u(12), vertical = u(8)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(u(8))
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = GcBright, fontSize = (9 * scale).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.6 * scale).sp)
+            Text(detail, color = if (enabled) GcText else GcMuted, fontSize = (11 * scale).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (hasCustom) PanelButton("REMOVE", true, false, scale, onRemove)
+        PanelButton(if (hasCustom) "CHANGE" else "CHOOSE", enabled, true, scale, onChoose)
+    }
+}
+
+@Composable
+private fun PanelButton(label: String, enabled: Boolean, filled: Boolean, scale: Float, onClick: () -> Unit) {
+    val shape = RoundedCornerShape((6 * scale).dp)
+    Box(
+        Modifier.heightIn(min = 48.dp).clip(shape)
+            .background(if (filled && enabled) GcCrimson.copy(alpha = .85f) else Color.White.copy(alpha = .08f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = (12 * scale).dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (enabled) Color.White else GcMuted.copy(alpha = .5f),
+            fontSize = (10 * scale).sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (1 * scale).sp
+        )
     }
 }
 

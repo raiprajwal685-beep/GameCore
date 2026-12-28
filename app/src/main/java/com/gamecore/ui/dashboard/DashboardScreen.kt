@@ -2,6 +2,8 @@ package com.gamecore.ui.dashboard
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -72,6 +74,27 @@ fun DashboardScreen() {
     var savedMode by remember { mutableStateOf(gameSettings.load().selectedMode) }
     var selectedGameLabel by remember { mutableStateOf<String?>(null) }
     var gameDetails by remember { mutableStateOf<GameDetails?>(null) }
+
+    // Custom backgrounds: one per game plus one for all games. The picked file is copied into app storage.
+    val backgrounds = remember { DashboardBackgrounds(context) }
+    var backgroundRevision by remember { mutableIntStateOf(0) }
+    var pickingForAll by remember { mutableStateOf(false) }
+    val selectedGamePackage = remember(apps, selectedGameLabel) {
+        apps.firstOrNull { it.category == AppCategory.GAME && it.label == selectedGameLabel }?.packageName
+    }
+    val pickBackground = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = if (pickingForAll) null else selectedGamePackage
+        if (uri != null && (pickingForAll || target != null)) {
+            scope.launch {
+                val problem = withContext(Dispatchers.IO) { backgrounds.set(target, uri) }
+                if (problem != null) Toast.makeText(context, problem, Toast.LENGTH_LONG).show()
+                backgroundRevision++
+            }
+        }
+    }
+    val background = remember(backgroundRevision, selectedGamePackage) { backgrounds.resolve(selectedGamePackage) }
+    val gameHasOwnBackground = remember(backgroundRevision, selectedGamePackage) { backgrounds.hasOwn(selectedGamePackage) }
+    val allGamesHaveBackground = remember(backgroundRevision) { backgrounds.hasAll() }
 
     fun scanApps() {
         scope.launch {
@@ -165,6 +188,17 @@ fun DashboardScreen() {
             gameDetails = gameDetails,
             hasUsageAccess = usageAccess,
             onGameSelected = { selectedGameLabel = it },
+            background = background,
+            gameHasOwnBackground = gameHasOwnBackground,
+            allGamesHaveBackground = allGamesHaveBackground,
+            onPickBackground = { forAll ->
+                pickingForAll = forAll
+                pickBackground.launch(arrayOf("image/*", "video/*"))
+            },
+            onClearBackground = { forAll ->
+                backgrounds.clear(if (forAll) null else selectedGamePackage)
+                backgroundRevision++
+            },
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {
