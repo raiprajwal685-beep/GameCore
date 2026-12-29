@@ -13,10 +13,16 @@ object PerfCommands {
     const val CPU_GPU = "cpu_gpu"
     const val SF_LAYERS = "sf_layers"
     const val SF_LATENCY = "sf_latency"
+    /** Fixed read-only report of what this phone exposes for GPU load and game frames. */
+    const val DIAG = "diag"
 
     data class Result(val ok: Boolean, val text: String)
 
-    private val layerPattern = Regex("^[A-Za-z0-9_.\\[\\]()/#:$ \\-]{1,300}$")
+    // '@' matters: Android puts the window hash in game layer names ("...MobaGameActivity@1a2b3c@0").
+    // None of these characters means anything to a shell inside single quotes, and the Shizuku path
+    // passes the name as one argument with no shell at all. Quotes, semicolons, pipes and backticks
+    // stay out.
+    private val layerPattern = Regex("^[A-Za-z0-9_.\\[\\]()/#:$@=,+ \\-]{1,300}$")
 
     fun validLayer(name: String): Boolean = layerPattern.matches(name) && !name.startsWith("-")
 
@@ -28,11 +34,67 @@ object PerfCommands {
             "echo @@end"
     }
 
+    /**
+     * Every GPU file worth knowing about, for the report only. The live reader still uses just the
+     * verified [PerfParsers.gpuNodes]; this list exists to find out what a given phone has.
+     */
+    private val reportGpuFiles = listOf(
+        "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", "/sys/class/kgsl/kgsl-3d0/gpubusy",
+        "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load", "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
+        "/sys/class/misc/mali0/device/utilization", "/sys/class/misc/mali0/device/utilisation",
+        "/sys/class/misc/mali0/device/clock", "/sys/devices/platform/*mali*/utilization",
+        "/sys/devices/platform/*mali*/clock", "/sys/devices/platform/soc/*mali*/utilization",
+        "/sys/kernel/gpu/gpu_busy", "/sys/kernel/gpu/gpu_clock",
+        "/sys/kernel/ged/hal/gpu_utilization", "/sys/kernel/ged/hal/current_freqency",
+        "/sys/module/ged/parameters/gpu_loading", "/proc/mali/utilization", "/proc/mtk_mali/utilization",
+        "/proc/gpufreq/gpufreq_var_dump", "/sys/kernel/debug/ged/hal/gpu_utilization",
+        "/sys/class/devfreq/*gpu*/cur_freq", "/sys/class/devfreq/*gpu*/load",
+        "/sys/class/devfreq/*mali*/cur_freq", "/sys/class/devfreq/*mali*/load"
+    )
+
+    /**
+     * Read-only shell text for [DIAG]. The package (already checked against [validPackage]) is the
+     * only thing put into it, single-quoted. Prints sections that begin with "== ".
+     */
+    private fun diagScript(pkg: String): String {
+        val files = reportGpuFiles.joinToString(" ")
+        val gpuNodes = PerfParsers.gpuNodes.joinToString(" ") { it.path }
+        return listOf(
+            "PKG='$pkg'",
+            "echo '== device'",
+            "for k in ro.product.brand ro.product.model ro.product.device ro.board.platform ro.hardware " +
+                "ro.hardware.chipname ro.soc.manufacturer ro.soc.model ro.build.version.release " +
+                "ro.build.version.sdk ro.hardware.egl ro.hardware.vulkan; do echo \"\$k=\$(getprop \$k)\"; done",
+            "echo '== gpu files (path => first 160 bytes)'",
+            "for f in $gpuNodes $files; do if [ -e \"\$f\" ]; then if [ -r \"\$f\" ]; then " +
+                "echo \"\$f => \$(head -c 160 \"\$f\" 2>&1 | tr '\\n' ' ')\"; else echo \"\$f (exists, not readable)\"; fi; fi; done",
+            "echo '== gpu folders'",
+            "ls -d /sys/class/kgsl/* /sys/class/misc/mali* /sys/kernel/ged /sys/kernel/gpu /sys/module/ged " +
+                "/sys/module/mali* /proc/mali /proc/gpufreq /proc/mtk_mali /sys/devices/platform/*mali* " +
+                "/sys/devices/platform/*gpu* 2>/dev/null | head -40",
+            "echo '== devfreq gpu'",
+            "for d in /sys/class/devfreq/*; do n=\$(basename \"\$d\"); case \"\$n\" in *gpu*|*mali*|*kgsl*) " +
+                "echo \"\$n: cur=\$(cat \"\$d/cur_freq\" 2>/dev/null) max=\$(cat \"\$d/max_freq\" 2>/dev/null) " +
+                "governor=\$(cat \"\$d/governor\" 2>/dev/null)\";; esac; done",
+            "echo '== surfaceflinger layers of the game'",
+            "if [ -n \"\$PKG\" ]; then dumpsys SurfaceFlinger --list 2>&1 | grep -F \"\$PKG\" | head -8; " +
+                "else dumpsys SurfaceFlinger --list 2>&1 | grep SurfaceView | head -12; fi",
+            "echo '== frame data (first rows of --latency)'",
+            "if [ -n \"\$PKG\" ]; then dumpsys SurfaceFlinger --list 2>&1 | grep -F \"\$PKG\" | head -4 | " +
+                "while IFS= read -r L; do echo \"-- \$L\"; dumpsys SurfaceFlinger --latency \"\$L\" 2>&1 | head -5; done; fi",
+            "echo '== timestats (per-layer frame counters, if the phone has them on)'",
+            "dumpsys SurfaceFlinger --timestats -dump 2>&1 | head -4",
+            "if [ -n \"\$PKG\" ]; then dumpsys SurfaceFlinger --timestats -dump 2>&1 | grep -F -A4 \"\$PKG\" | head -14; fi",
+            "echo '== end'"
+        ).joinToString("\n")
+    }
+
     /** The command as an argument list for a plain process (Shizuku), or null when rejected. */
     fun argv(probeId: String, argument: String): List<String>? = when (probeId) {
         CPU_GPU -> listOf("sh", "-c", cpuGpuScript)
         SF_LAYERS -> listOf("dumpsys", "SurfaceFlinger", "--list")
         SF_LATENCY -> if (validLayer(argument)) listOf("dumpsys", "SurfaceFlinger", "--latency", argument) else null
+        DIAG -> if (argument.isEmpty() || validPackage(argument)) listOf("sh", "-c", diagScript(argument)) else null
         else -> null
     }
 
@@ -41,6 +103,7 @@ object PerfCommands {
         CPU_GPU -> cpuGpuScript
         SF_LAYERS -> "dumpsys SurfaceFlinger --list"
         SF_LATENCY -> if (validLayer(argument)) "dumpsys SurfaceFlinger --latency '$argument'" else null
+        DIAG -> if (argument.isEmpty() || validPackage(argument)) diagScript(argument) else null
         else -> null
     }
 
@@ -66,7 +129,7 @@ object PerfCommands {
             }
             reader.isDaemon = true
             reader.start()
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (!process.waitFor(if (probeId == DIAG) DIAG_TIMEOUT_SECONDS else TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
                 return Result(false, "Timed out")
             }
@@ -92,5 +155,6 @@ object PerfCommands {
     fun validPackage(name: String): Boolean = GameModeCommands.validPackage(name)
 
     private const val TIMEOUT_SECONDS = 4L
+    private const val DIAG_TIMEOUT_SECONDS = 15L
     private const val MAX_OUTPUT = 64_000
 }

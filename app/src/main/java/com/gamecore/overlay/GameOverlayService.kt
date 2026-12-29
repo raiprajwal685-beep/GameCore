@@ -8,6 +8,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.ServiceInfo
@@ -48,8 +50,11 @@ import com.gamecore.booster.BoosterEngine
 import com.gamecore.booster.PingProbe
 import com.gamecore.capture.CaptureActivity
 import com.gamecore.capture.ScreenRecorderService
+import com.gamecore.data.local.ManualClassificationStore
+import com.gamecore.data.models.AppCategory
 import com.gamecore.perf.PerfReading
 import com.gamecore.perf.PerfSampler
+import com.gamecore.recognition.AppClassifier
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.core.shizuku.ShizukuController
@@ -133,6 +138,27 @@ class GameOverlayService : Service() {
     private var ending = false
     private var destroyed = false
 
+    /**
+     * Armed (the dashboard's OVERLAY switch is on): the service stays alive between games and brings
+     * the overlay, the booster and the FPS readout up for any game that comes to the front, however
+     * it was opened: GameCore's Launch button, the home screen, recents or a notification.
+     */
+    private var armed = false
+
+    /** Opened by hand with the OVERLAY button, so it shows even with no game in front. */
+    private var previewing = false
+
+    /** A game the overlay was hidden for; it is not brought back until another app has been in front. */
+    private var suppressedPackage: String? = null
+    private var lastCheckedPackage: String? = null
+    private var lastCheckedIsGame = false
+    private val idleWatcher = object : Runnable {
+        override fun run() {
+            idleWatch()
+            handler.postDelayed(this, IDLE_WATCH_MS)
+        }
+    }
+
     private enum class Overlay(val label: String) {
         CORE("Core Mode"), COMPACT("Compact"), X_MODE("X Mode"), NOSTALGIA("Nostalgia");
 
@@ -158,7 +184,8 @@ class GameOverlayService : Service() {
         FLASH("Flashlight", "Torch", OverlayIcons.FLASH, false),
         ROTATION("Rotation lock", "Rotation", OverlayIcons.ROTATE, false),
         MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false),
-        LOCK_HUD("Lock readout", "Lock", OverlayIcons.LOCK, false)
+        LOCK_HUD("Lock readout", "Lock", OverlayIcons.LOCK, false),
+        REPORT("Readout report", "Report", OverlayIcons.REPORT, false)
     }
 
     /** The six tools the Compact, X Mode and Nostalgia layouts have room for. Core shows them all. */
@@ -233,27 +260,117 @@ class GameOverlayService : Service() {
         startOverlayForeground()
 
         if (intent?.action == ACTION_STOP) {
+            // Stop means off, so the next time GameCore opens it does not switch the overlay on again.
+            armed = false
+            val settings = GameCoreSettings(this)
+            settings.save(settings.load().copy(autoLaunchOverlay = false))
             endSession("Overlay closed", closeOverlay = true)
             return START_NOT_STICKY
         }
 
+        val canDraw = Settings.canDrawOverlays(this)
+        armed = canDraw && GameCoreSettings(this).load().autoLaunchOverlay
+        lastCheckedPackage = null
+
         val requested = intent?.getStringExtra(EXTRA_GAME_PACKAGE)
         if (requested != null && !ending) {
-            beginSession(requested)
+            if (gamePackage != requested) beginSession(requested)
+            suppressedPackage = null
+            previewing = false
             // A game is starting: keep the panels out of its way and leave just the trigger.
             panelsOpen = false
+        } else if (requested == null && intent?.getBooleanExtra(EXTRA_ARM_ONLY, false) != true) {
+            previewing = true
         }
 
-        if (Settings.canDrawOverlays(this)) {
-            render()
-        } else if (gamePackage != null) {
+        when {
+            canDraw && (gamePackage != null || previewing || !armed) -> render()
+            // Armed with nothing to show yet: wait for a game, with no window on screen.
+            canDraw -> goIdle()
             // No overlay permission, but the booster session still needs its restore-on-exit watcher.
-            clearWindows()
-            startTicker()
-        } else {
-            stopSelf()
+            gamePackage != null -> {
+                clearWindows()
+                startTicker()
+            }
+            else -> stopSelf()
         }
+        if (armed) startIdleWatch()
         return START_NOT_STICKY
+    }
+
+    // Any game, however it was opened ----------------------------------------------------------
+
+    private fun startIdleWatch() {
+        handler.removeCallbacks(idleWatcher)
+        handler.postDelayed(idleWatcher, FIRST_WATCH_MS)
+    }
+
+    /** No windows, no ticker: just the slow check for a game coming to the front. */
+    private fun goIdle() {
+        handler.removeCallbacks(ticker)
+        clearWindows()
+        removeHud()
+    }
+
+    /** While armed and with no game attached, looks at what is in front and attaches a game. */
+    private fun idleWatch() {
+        if (!armed || ending || destroyed || checking || gamePackage != null || !tracker.hasUsageAccess()) return
+        checking = true
+        worker.execute {
+            val current = runCatching { tracker.currentForegroundPackage() }.getOrNull()
+            val game = current?.takeIf { it != suppressedPackage && isGame(it) }
+            handler.post {
+                checking = false
+                if (current != null && current != SYSTEM_UI && current != suppressedPackage) suppressedPackage = null
+                if (game != null && gamePackage == null && !ending && !destroyed && armed) attachGame(game)
+            }
+        }
+    }
+
+    /** Same rules as the dashboard's Games list: Android's game category, name hints, then the person's own choice. */
+    private fun isGame(pkg: String): Boolean {
+        if (pkg == lastCheckedPackage) return lastCheckedIsGame
+        val result = if (pkg == packageName || pkg == SYSTEM_UI) false else runCatching {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            val label = packageManager.getApplicationLabel(info).toString()
+            val manual = ManualClassificationStore(this).readAll()[pkg]
+            (manual ?: AppClassifier().classify(info, pkg, label)) == AppCategory.GAME
+        }.getOrDefault(false)
+        lastCheckedPackage = pkg
+        lastCheckedIsGame = result
+        return result
+    }
+
+    /** A game is in front that GameCore did not launch: do what the Launch button does. */
+    private fun attachGame(pkg: String) {
+        beginSession(pkg)
+        gameSeen = true
+        previewing = false
+        panelsOpen = false
+        render()
+    }
+
+    /** The game is over and everything is restored; stay armed for the next one. */
+    private fun returnToIdle() {
+        ending = false
+        gamePackage = null
+        gameSeen = false
+        leftSince = 0L
+        checking = false
+        previewing = false
+        perf = PerfReading()
+        perfBusy = false
+        goIdle()
+        startIdleWatch()
+    }
+
+    /** The overlay's own close button. Armed: hide for this game only. Otherwise: close for good. */
+    private fun closeFromOverlay() {
+        suppressedPackage = gamePackage ?: suppressedPackage
+        endSession(
+            if (armed) "Overlay hidden. It comes back for the next game" else "Overlay closed",
+            closeOverlay = !armed
+        )
     }
 
     // Window management -----------------------------------------------------------------------
@@ -503,7 +620,7 @@ class GameOverlayService : Service() {
         Tool.ROTATION -> controls.isRotationLocked()
         Tool.MAX_BRIGHT -> controls.isMaxBrightness()
         Tool.LOCK_HUD -> hudLocked
-        Tool.SCREENSHOT, Tool.BOOST -> false
+        Tool.SCREENSHOT, Tool.BOOST, Tool.REPORT -> false
     }
 
     private fun onTool(tool: Tool) {
@@ -531,6 +648,7 @@ class GameOverlayService : Service() {
                 }
             }
             Tool.LOCK_HUD -> toggleHudLock()
+            Tool.REPORT -> copyReadoutReport()
             Tool.MAX_BRIGHT -> {
                 if (controls.toggleMaxBrightness()) {
                     toast(if (controls.isMaxBrightness()) "Brightness at maximum" else "Brightness restored")
@@ -863,6 +981,31 @@ class GameOverlayService : Service() {
         lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         lp.alpha = if (locked) HUD_LOCKED_ALPHA else 1f
+    }
+
+    /**
+     * Collects what this phone exposes for FPS and GPU load (read-only) and copies it, so it can be
+     * pasted into a chat and the readers fixed from real data. Needs Shizuku or root, like the readers.
+     */
+    private fun copyReadoutReport() {
+        toast("Reading what this phone exposes...")
+        val game = gamePackage
+        val last = perf
+        perfWorker.execute {
+            val text = runCatching { perfSampler.report(game, last) }
+                .getOrElse { "Report failed: ${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+            handler.post {
+                if (destroyed) return@post
+                val copied = runCatching {
+                    (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("GameCore readout report", text))
+                }.isSuccess
+                toast(
+                    if (copied) "Report copied (${text.lines().size} lines). Paste it in the chat."
+                    else "Could not copy the report to the clipboard."
+                )
+            }
+        }
     }
 
     private fun toggleHudLock() {
@@ -1331,9 +1474,9 @@ class GameOverlayService : Service() {
             now < captureGraceUntil -> Unit
             gameSeen -> {
                 if (leftSince == 0L) leftSince = now
-                if (now - leftSince >= LEAVE_GRACE_MS) endSession("Game closed", closeOverlay = true)
+                if (now - leftSince >= LEAVE_GRACE_MS) endSession("Game closed", closeOverlay = !armed)
             }
-            now - sessionStartedAt >= NEVER_STARTED_MS -> endSession("Game did not start", closeOverlay = true)
+            now - sessionStartedAt >= NEVER_STARTED_MS -> endSession("Game did not start", closeOverlay = !armed)
         }
     }
 
@@ -1357,7 +1500,7 @@ class GameOverlayService : Service() {
             handler.post {
                 val restored = report?.takeIf { it.steps.isNotEmpty() }
                 toast(if (restored != null) "$reason. Restored: ${restored.summary()}" else reason)
-                if (closeOverlay) stopSelf()
+                if (closeOverlay) stopSelf() else if (!destroyed) returnToIdle()
             }
         }
     }
@@ -1375,9 +1518,13 @@ class GameOverlayService : Service() {
         )
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        val auto = GameCoreSettings(this).load().autoLaunchOverlay
         builder.setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("GameCore overlay active")
-            .setContentText("Tap Stop to close the overlay and restore your settings.")
+            .setContentTitle(if (auto) "GameCore overlay is on" else "GameCore overlay active")
+            .setContentText(
+                if (auto) "It opens over any game you play. Tap Stop to turn it off and restore your settings."
+                else "Tap Stop to close the overlay and restore your settings."
+            )
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop", stopPending).build())
         packageManager.getLaunchIntentForPackage(packageName)?.let { open ->
@@ -1507,7 +1654,7 @@ class GameOverlayService : Service() {
 
     private fun closeButton(size: Int): CircleIconButton {
         val button = CircleIconButton(this, OverlayIcons.CLOSE, "Close overlay", size)
-        button.setOnClickListener { endSession("Overlay closed", closeOverlay = true) }
+        button.setOnClickListener { closeFromOverlay() }
         return button
     }
 
@@ -2367,6 +2514,8 @@ class GameOverlayService : Service() {
     companion object {
         const val ACTION_STOP = "com.gamecore.overlay.STOP"
         const val EXTRA_GAME_PACKAGE = "com.gamecore.overlay.GAME_PACKAGE"
+        /** Start armed with nothing shown: used when GameCore opens with the overlay switch on. */
+        const val EXTRA_ARM_ONLY = "com.gamecore.overlay.ARM_ONLY"
 
         /** True while the service is alive, so the dashboard can show the real overlay state. */
         @Volatile
@@ -2418,6 +2567,8 @@ class GameOverlayService : Service() {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
+        private const val IDLE_WATCH_MS = 2_500L
+        private const val FIRST_WATCH_MS = 500L
         private const val NEVER_STARTED_MS = 60_000L
         private const val SYSTEM_UI = "com.android.systemui"
         private const val CHANNEL = "gamecore_overlay_service"

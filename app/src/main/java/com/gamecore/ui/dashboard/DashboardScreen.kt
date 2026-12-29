@@ -1,6 +1,8 @@
 package com.gamecore.ui.dashboard
 
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,7 +133,17 @@ fun DashboardScreen() {
         if (!resumed) return@LaunchedEffect
         if (overlayPermissionPending) {
             overlayPermissionPending = false
-            if (OverlayController.hasPermission(context)) OverlayController.start(context)
+            if (OverlayController.hasPermission(context)) {
+                OverlayController.setAuto(context, true)
+                OverlayController.start(context)
+            }
+        } else if (!GameOverlayService.running && gameSettings.load().autoLaunchOverlay &&
+            OverlayController.hasPermission(context) &&
+            withContext(Dispatchers.IO) { foregroundTracker.hasUsageAccess() }
+        ) {
+            // The OVERLAY switch is on: wait for a game, nothing on screen, so the next game opened
+            // from anywhere gets the overlay.
+            OverlayController.arm(context)
         }
         while (true) {
             overlayOn = GameOverlayService.running
@@ -247,8 +259,26 @@ fun DashboardScreen() {
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {
-                    GameOverlayService.running -> OverlayController.stop(context)
-                    OverlayController.hasPermission(context) -> OverlayController.start(context)
+                    GameOverlayService.running -> {
+                        // Off for good: GameCore does not switch it on again when it opens.
+                        OverlayController.setAuto(context, false)
+                        OverlayController.stop(context)
+                    }
+                    OverlayController.hasPermission(context) -> {
+                        // On means: shown now, and brought up for any game you open, from anywhere.
+                        OverlayController.setAuto(context, true)
+                        OverlayController.start(context)
+                        if (!usageAccess) {
+                            Toast.makeText(
+                                context,
+                                "Turn on Usage access for GameCore so it can see when a game opens",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    }
                     else -> {
                         overlayPermissionPending = true
                         OverlayController.requestPermission(context)

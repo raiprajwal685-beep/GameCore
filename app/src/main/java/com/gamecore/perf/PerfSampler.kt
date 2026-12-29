@@ -1,7 +1,10 @@
 package com.gamecore.perf
 
+import android.os.Build
+import com.gamecore.BuildConfig
 import com.gamecore.core.shizuku.ShizukuController
 import com.gamecore.runtime.AccessManager
+import com.gamecore.runtime.RootAccess
 
 /**
  * Reads FPS, frame time, CPU and GPU load through the best privileged path available: Shizuku
@@ -36,6 +39,39 @@ class PerfSampler {
             )
         }
         return engine.sample(packageName, via)
+    }
+
+    /**
+     * A plain-text report of what this phone exposes, for fixing the readers from real data. It names
+     * the phone, the access path, the last reading with its reasons, and then runs the fixed
+     * read-only [PerfCommands.DIAG] script: GPU files and folders, the game's SurfaceFlinger layers
+     * and the first rows of their frame data. Blocking: call from the same worker as [sample].
+     */
+    fun report(packageName: String?, last: PerfReading?): String {
+        val via = choosePath()
+        if (via != path) {
+            engine.reset()
+            path = via
+        }
+        val out = StringBuilder()
+        out.appendLine("GameCore readout report, version ${BuildConfig.VERSION_NAME}")
+        out.appendLine("phone: ${Build.MANUFACTURER} ${Build.MODEL}, android ${Build.VERSION.RELEASE} (sdk ${Build.VERSION.SDK_INT}), board ${Build.BOARD}, hardware ${Build.HARDWARE}")
+        out.appendLine("access: ${via ?: "none"} | shizuku: ${ShizukuController.describe()} | root: ${RootAccess.cached() ?: "not asked"}")
+        out.appendLine("game: ${packageName ?: "none attached"}")
+        if (last != null) {
+            out.appendLine(
+                "last reading: fps=${last.fps} frameMs=${last.frameMs} cpu=${last.cpuPercent} gpu=${last.gpuPercent}"
+            )
+            out.appendLine("reasons: fps='${last.fpsNote}' cpu='${last.cpuNote}' gpu='${last.gpuNote}'")
+        }
+        if (via == null) {
+            out.appendLine("No Shizuku or root, so the phone's files cannot be read from here.")
+            return out.toString()
+        }
+        val argument = packageName?.takeIf { PerfCommands.argv(PerfCommands.DIAG, it) != null }.orEmpty()
+        val reply = probe(PerfCommands.DIAG, argument)
+        out.appendLine(if (reply.ok) reply.text.trim() else "report script failed: ${reply.text}")
+        return out.toString().take(MAX_REPORT_CHARS)
     }
 
     /** Forget the cached root answer, for example after the person granted root. */
@@ -73,5 +109,6 @@ class PerfSampler {
     companion object {
         const val NEEDS_ACCESS = "Needs Shizuku or root"
         private const val ROOT_RETRY_MS = 5 * 60 * 1000L
+        private const val MAX_REPORT_CHARS = 7_000
     }
 }

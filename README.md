@@ -26,6 +26,8 @@ Not done, on purpose: no CPU or GPU clock writes, no thermal-limit bypass. Overc
 ### Overlay
 Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full screen height with a hatched chevron edge, the left one drawn into the camera notch. Every layout collapses to one thin glowing line that you can drag anywhere and that remembers its spot; tap it to bring the overlay back. The overlay runs as a foreground service so Android keeps it alive over a game; the dashboard OVERLAY button shows and toggles the real state and starts the overlay as soon as the permission is granted.
 
+**Overlay for any game.** With the OVERLAY switch on, GameCore watches which app is in front and, when it is a game (the same rule as the Games list, including your own manual choices), starts the booster session and shows the overlay's slim line, however the game was opened: home screen, app drawer or GameCore's Launch button. The panels stay tucked away until you tap the line. When the game leaves the screen for 20 seconds the session ends, everything is restored, and GameCore waits for the next game. The overlay's close button hides it for the current game only while the switch is on; the notification's Stop action, or switching OVERLAY off on the dashboard, turns it off for good. The switch is remembered and GameCore re-arms it when you open the app. It needs "Display over other apps" and Usage access (the OVERLAY button opens that setting if it is missing). Some phone makers stop background services to save battery; if the overlay does not appear, allow GameCore to run in the background in the phone's battery settings.
+
 **Performance mode** is picked in the overlay (mode cards in Core, the mode chip in the other layouts). It is saved, shown read-only on the dashboard, and applied to the running game through Android's Game Mode when Shizuku or root is available. Each mode has its own colour (Overclock red, Diablo orange, Performance amber, Standard blue, Power Saver green, Ultra Power Saver teal); the overlay fades to it with a sweep down the panel edge, and plays a short startup animation when it opens. Animations follow the system animation setting.
 
 **Overclock and Diablo** are the two modes made for rooted phones. With root they apply with no question. Without root, GameCore asks once whether to run them on Shizuku only, and remembers the answer. Today both modes request Android's Game Mode performance and do not change clocks, so root and Shizuku give the same result until root clock tuning exists (see the roadmap).
@@ -49,6 +51,7 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 | Mute | Mutes the music stream and restores it afterwards. |
 | DND, Vibration | Do Not Disturb needs its access grant; vibration switches the ringer mode. |
 | Energy Cube (Boost) | Runs the background trim once and reports what was really freed. |
+| Readout report | Collects what this phone exposes for FPS and GPU (device and chip, which GPU files exist, the game's surface names, the first rows of frame data) and copies it to the clipboard to paste into a chat. Read-only: it changes nothing on the phone. Run it while the game is on screen. |
 
 Volume and brightness have sliders. Small-popup blocking is not built (it needs a notification listener).
 
@@ -58,13 +61,13 @@ Android does not let a normal app read these (since Android 8), so GameCore read
 
 | Reading | Where it comes from |
 | --- | --- |
-| FPS, frame time | SurfaceFlinger's frame timestamps for the game's surface (`dumpsys SurfaceFlinger --latency`). FPS is the frames shown in the newest second, frame time the average gap between them, "worst" the longest gap (a stutter shows up there). A paused game reads 0. Works for the game launched from GameCore, because that is how the package is known. |
+| FPS, frame time | SurfaceFlinger's frame timestamps for the game's surface (`dumpsys SurfaceFlinger --latency`). FPS is the frames shown in the newest second, frame time the average gap between them, "worst" the longest gap (a stutter shows up there). A paused game reads 0. Needs the game's package, which GameCore knows for any game while the overlay switch is on (see Overlay for any game). |
 | CPU load | Difference between two `/proc/stat` readings: overall load and the busiest core. The first reading after a pause says "measuring". |
 | GPU load | A vendor load file when the phone has one the shell may read (Adreno `kgsl`, some Mali and MediaTek phones). Many phones have none, and then it stays a dash. |
 
 Only a fixed list of read-only commands can run; the one free argument, a surface name, must pass a strict character check. Sampling happens about every 1.5 s, only while the panels are open or the FPS readout is on and the screen is on.
 
-**Checked so far:** the parsers and the sampling logic run against sample output on a computer (72 checks, including stutter, paused games, wrong clocks and rejected input). **Not yet checked on a phone:** the exact text SurfaceFlinger prints differs between Android versions and makers, and some builds report no frames for some surfaces. If that happens on your phone the FPS stays a dash with a reason, and the output of the failing phone is what is needed to fix it.
+**Checked so far:** the parsers and the sampling logic run against sample output on a computer (86 checks, including stutter, paused games, wrong clocks, rejected input, and real-looking surface names). **Not yet checked on a phone:** the exact text SurfaceFlinger prints differs between Android versions and makers, and some builds report no frames for some surfaces. If that happens on your phone the FPS stays a dash with a reason. The **Readout report** tool copies exactly the output needed to fix it. Version 1.0.16 fixed one such case found by reading the code: surface names on Android 12 and newer contain an `@`, which the safety check rejected, so no frame data was ever requested.
 
 Ping on the dashboard is the same TCP connect time and is measured only while the dashboard is on screen.
 

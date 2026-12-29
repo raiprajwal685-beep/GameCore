@@ -284,11 +284,24 @@ object OverlayController {
      * [gamePackage] it also starts the booster session for that game, which works without the
      * overlay permission too (the overlay just stays hidden).
      */
-    fun start(context: Context, gamePackage: String? = null): Boolean {
+    fun start(context: Context, gamePackage: String? = null, armOnly: Boolean = false): Boolean {
         if (gamePackage == null && !hasPermission(context)) return false
         val intent = Intent(context, GameOverlayService::class.java)
         if (gamePackage != null) intent.putExtra(GameOverlayService.EXTRA_GAME_PACKAGE, gamePackage)
+        if (armOnly) intent.putExtra(GameOverlayService.EXTRA_ARM_ONLY, true)
         return runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
+    }
+
+    /**
+     * Starts the overlay waiting for a game, with nothing on screen. Used when GameCore opens and
+     * the OVERLAY switch is on, so the next game the person opens gets the overlay.
+     */
+    fun arm(context: Context): Boolean = start(context, armOnly = true)
+
+    /** The OVERLAY switch: remembered, so it also decides whether GameCore arms itself when it opens. */
+    fun setAuto(context: Context, on: Boolean) {
+        val settings = GameCoreSettings(context)
+        settings.save(settings.load().copy(autoLaunchOverlay = on))
     }
 
     /** Closes the overlay and restores whatever the booster changed. */

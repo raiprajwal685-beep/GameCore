@@ -17,5 +17,7 @@
 - [x] FPS, frame time, CPU and GPU load through Shizuku or root, with dashes and reasons when unavailable (parsers tested on sample output).
 - [ ] Check the FPS, CPU and GPU readouts on real phones and add more GPU sources.
 - [x] Shizuku connects by itself when it is running and allowed (1.0.15); whole-screen capture on Android 14+; lockable readout; Overclock and Diablo root warning with a Shizuku-only choice; full-screen dashboard; footer dots show real root and Shizuku state.
+- [x] Overlay and booster start for any game however it is opened (1.0.16, needs Usage access); the readout's surface-name check now accepts `@` (the likely reason FPS stayed empty); Readout report tool to collect real FPS and GPU data from a phone.
+- [ ] More GPU sources from real Readout reports (GPU shows a dash until a phone's real files are known).
 - [ ] Root clock tuning for Overclock and Diablo, with probe, read-back, restore and thermal abort (not started).
 - [ ] Dual Energy Rail overlay and device testing.

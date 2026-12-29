@@ -137,6 +137,7 @@ internal object OverlayIcons {
     const val SWITCH = "M4 8h13 M14 5l3 3-3 3 M20 16H7 M10 13l-3 3 3 3"
     const val CLOSE = "M6 6l12 12 M18 6L6 18"
     const val LOCK = "M7 11V8a5 5 0 0 1 10 0v3 M6 11h12v9H6z M12 14.5v2"
+    const val REPORT = "M7 3h7l4 4v14H7z M14 3v4h4 M9.5 12h5 M9.5 15.5h5"
 }
 
 /** Corner-cut rectangle as a polygon in reference (dp) coordinates. */
