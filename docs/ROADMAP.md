@@ -16,4 +16,6 @@
 - [ ] Notification listener for small popups.
 - [x] FPS, frame time, CPU and GPU load through Shizuku or root, with dashes and reasons when unavailable (parsers tested on sample output).
 - [ ] Check the FPS, CPU and GPU readouts on real phones and add more GPU sources.
+- [x] Shizuku connects by itself when it is running and allowed (1.0.15); whole-screen capture on Android 14+; lockable readout; Overclock and Diablo root warning with a Shizuku-only choice; full-screen dashboard; footer dots show real root and Shizuku state.
+- [ ] Root clock tuning for Overclock and Diablo, with probe, read-back, restore and thermal abort (not started).
 - [ ] Dual Energy Rail overlay and device testing.

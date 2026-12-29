@@ -3,7 +3,9 @@ package com.gamecore.capture
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 
@@ -22,7 +24,15 @@ class CaptureActivity : Activity() {
         if (savedInstanceState != null) return
         try {
             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            startActivityForResult(manager.createScreenCaptureIntent(), requestCode)
+            // Android 14 and newer offer "share one app" or "share the whole screen". A single-app
+            // share only mirrors the app chosen in the picker, so over a game the screenshot got no
+            // picture. Asking for the default display offers the whole screen only, with no app picker.
+            val consent = if (Build.VERSION.SDK_INT >= 34) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                manager.createScreenCaptureIntent()
+            }
+            startActivityForResult(consent, requestCode)
         } catch (error: ActivityNotFoundException) {
             fail("This phone has no screen-capture permission screen")
         } catch (error: RuntimeException) {

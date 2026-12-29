@@ -28,16 +28,21 @@ Four layouts (Core, Compact, X Mode, Nostalgia). Core's two panels run the full 
 
 **Performance mode** is picked in the overlay (mode cards in Core, the mode chip in the other layouts). It is saved, shown read-only on the dashboard, and applied to the running game through Android's Game Mode when Shizuku or root is available. Each mode has its own colour (Overclock red, Diablo orange, Performance amber, Standard blue, Power Saver green, Ultra Power Saver teal); the overlay fades to it with a sweep down the panel edge, and plays a short startup animation when it opens. Animations follow the system animation setting.
 
+**Overclock and Diablo** are the two modes made for rooted phones. With root they apply with no question. Without root, GameCore asks once whether to run them on Shizuku only, and remembers the answer. Today both modes request Android's Game Mode performance and do not change clocks, so root and Shizuku give the same result until root clock tuning exists (see the roadmap).
+
+**Shizuku:** GameCore connects by itself once Shizuku is running and GameCore is allowed (the readers, Game Mode and the footer dot depend on that connection). The dots at the bottom left of the dashboard are green when root or Shizuku really works and red otherwise; tap one to see why or to ask for access.
+
 **Readings:** battery, battery temperature and RAM. With Shizuku or root also FPS, frame time, CPU load and GPU load, see below.
 
 **Tools** (Core shows all of them, the other layouts the first six). Everything a tool changes is put back when the session ends.
 
 | Tool | What it does |
 | --- | --- |
-| Screenshot, Record | Android's capture consent applies. The consent screen opens first and the panels tuck away right after, so they are not in the picture. Screenshots go to Pictures/GameCore and recordings to Movies/GameCore. Every stage says what happened (started, saved, or the reason it failed), and the recording size is picked from what the phone's video encoder supports. |
+| Screenshot, Record | Android's capture consent applies; on Android 14 and newer GameCore asks for the whole screen, so there is no "share one app" picker (a single-app share only mirrors that app and gave no picture). The consent screen opens first and the panels tuck away right after, so they are not in the picture. Screenshots go to Pictures/GameCore and recordings to Movies/GameCore. Every stage says what happened (started, saved, or the reason it failed), and the recording size is picked from what the phone's video encoder supports. |
 | Timer | Countdown with presets; vibrates and plays the notification sound at zero. Long press cancels. |
 | Stopwatch, Counter | Shown on a small floating readout you can drag. Long press resets. |
 | FPS readout | Floating FPS, frame time, CPU and GPU line you can drag, for when the panels are tucked away. Needs Shizuku or root. |
+| Lock readout | Pins the floating readout where it is and lets every tap go through it to the game. Tap the tool again to unlock and drag it. Needs a readout (FPS, Timer, Stopwatch, Counter or Ping) to be showing. |
 | Ping | TCP connect time to `1.1.1.1:443` every few seconds while it is on. No data is sent. |
 | Flashlight | Camera torch, no permission needed. |
 | Rotation lock, Max brightness | Need "Modify system settings". The previous setting comes back when the session ends. |

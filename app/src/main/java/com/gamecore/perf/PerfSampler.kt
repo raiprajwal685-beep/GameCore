@@ -46,6 +46,8 @@ class PerfSampler {
 
     private fun choosePath(): String? {
         if (ShizukuController.isReady()) return "Shizuku"
+        // Running and allowed but not connected yet: connect, and use root for this sample meanwhile.
+        ShizukuController.ensureConnected()
         return if (rootAvailable()) "root" else null
     }
 

@@ -7,8 +7,8 @@ android {
         applicationId = "com.gamecore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.0.14"
+        versionCode = 16
+        versionName = "1.0.15"
     }
 
     // Stable signing key, so a new APK installs over the old one as an update. CI decrypts

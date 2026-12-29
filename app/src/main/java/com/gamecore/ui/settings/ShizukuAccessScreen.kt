@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.gamecore.core.shizuku.ShizukuController
 import rikka.shizuku.Shizuku
 
 private const val SHIZUKU_REQUEST_CODE = 4101
@@ -87,6 +88,8 @@ fun ShizukuAccessScreen(onBack: () -> Unit) {
                 AccessState.READY -> "Shizuku service is reachable and GameCore permission is granted."
                 AccessState.UNSUPPORTED -> "This Shizuku server version is too old. Update Shizuku and try again."
             }
+            // Allowed here means GameCore's own connection can start now (readers, Game Mode).
+            if (next == AccessState.READY) ShizukuController.ensureConnected(force = true)
             checking = false
         }
     }

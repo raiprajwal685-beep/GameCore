@@ -46,6 +46,7 @@ import com.gamecore.runtime.GameMode
 private val GcBg = Color(0xFF060508)
 private val GcPanel = Color(0xD9160C11)
 private val GcCrimson = Color(0xFFFF4D63)
+private val GcActive = Color(0xFF3DDC84)
 private val GcBright = Color(0xFFFF6B7D)
 private val GcText = Color(0xFFF4EEF0)
 private val GcMuted = Color(0xFFB9AEB2)
@@ -93,6 +94,10 @@ fun GameCoreDashboard(
     onOverlay: () -> Unit,
     onLaunch: (String?) -> Unit,
     onBooster: () -> Unit = {},
+    rootActive: Boolean = false,
+    shizukuActive: Boolean = false,
+    onRootDot: () -> Unit = {},
+    onShizukuDot: () -> Unit = {},
     overlayOn: Boolean = false,
     liveStatus: Map<String, String> = emptyMap(),
     currentMode: GameMode = GameMode.STANDARD,
@@ -306,10 +311,19 @@ fun GameCoreDashboard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(u(14))
         ) {
-            listOf("KERNELSU", "SHIZUKU", "SAFETY GUARD").forEach {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(5))) {
-                    Box(Modifier.size(u(5)).clip(RoundedCornerShape(50)).background(GcCrimson))
-                    Text(it, color = Color(0xFFD8CCD0), fontSize = (8 * scale.value).sp, fontWeight = FontWeight.SemiBold, letterSpacing = (.7 * scale.value).sp)
+            // Green: that access works right now. Red: it does not. Tap an entry to see why or to ask for it.
+            listOf(
+                Triple("KERNELSU", rootActive, onRootDot),
+                Triple("SHIZUKU", shizukuActive, onShizukuDot)
+            ).forEach { (name, active, onTap) ->
+                val dot by animateColorAsState(if (active) GcActive else GcCrimson, tween(300), label = "dot$name")
+                Row(
+                    Modifier.clip(RoundedCornerShape(u(4))).clickable(onClick = onTap).padding(horizontal = u(4), vertical = u(6)),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(u(5))
+                ) {
+                    Box(Modifier.size(u(6)).clip(RoundedCornerShape(50)).background(dot))
+                    Text(name, color = Color(0xFFD8CCD0), fontSize = (8 * scale.value).sp, fontWeight = FontWeight.SemiBold, letterSpacing = (.7 * scale.value).sp)
                 }
             }
         }

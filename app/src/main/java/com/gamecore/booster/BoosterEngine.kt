@@ -260,6 +260,7 @@ class BoosterEngine(context: Context) {
             val reply = viaShizuku()
             return PrivilegedResult(reply.first, reply.second, "Shizuku")
         }
+        ShizukuController.ensureConnected()
         if (rootAvailable()) {
             val reply = viaRoot()
             return PrivilegedResult(reply.ok, reply.detail, "root")

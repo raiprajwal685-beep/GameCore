@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.SystemClock
 import com.gamecore.BuildConfig
 import com.gamecore.perf.PerfCommands
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,22 +18,28 @@ import rikka.shizuku.Shizuku
 object ShizukuController {
     private const val REQUEST_CODE = 7401
     private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+    /** A bind that has not answered in this long is tried again. */
+    private const val BIND_RETRY_MS = 6_000L
+    /** Callers on a timer may ask for a refresh as often as they like; it runs this often. */
+    private const val REFRESH_MIN_MS = 2_500L
     private lateinit var appContext: Context
     private var initialized = false
-    private var remoteService: IGameCoreShizukuService? = null
+    @Volatile private var remoteService: IGameCoreShizukuService? = null
+    @Volatile private var bindStartedAt = 0L
+    @Volatile private var lastRefreshAt = 0L
     private val mutableStatus = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val status: StateFlow<ShizukuStatus> = mutableStatus.asStateFlow()
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener { refreshStatus() }
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         remoteService = null
+        bindStartedAt = 0L
         mutableStatus.value = if (isShizukuInstalled()) ShizukuStatus.NOT_RUNNING else ShizukuStatus.NOT_INSTALLED
     }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == REQUEST_CODE) {
-            if (grantResult == PackageManager.PERMISSION_GRANTED) bindUserService()
-            else mutableStatus.value = ShizukuStatus.PERMISSION_REQUIRED
-        }
+        // Any screen may have asked (the access screen uses its own request code), so every grant connects.
+        if (grantResult == PackageManager.PERMISSION_GRANTED) ensureConnected(force = true)
+        else if (requestCode == REQUEST_CODE) mutableStatus.value = ShizukuStatus.PERMISSION_REQUIRED
     }
 
     private val userServiceArgs by lazy {
@@ -46,7 +54,9 @@ object ShizukuController {
         }
         override fun onServiceDisconnected(name: ComponentName) {
             remoteService = null
+            bindStartedAt = 0L
             mutableStatus.value = ShizukuStatus.CONNECTING
+            ensureConnected(force = true)
         }
     }
 
@@ -64,36 +74,86 @@ object ShizukuController {
         }
     }
 
-    /** Call after a user-initiated action explaining why Shizuku access is needed. */
-    fun requestAccess() {
-        if (!initialized) return
+    /**
+     * Asks for Shizuku access and connects. Call it from something the person did on screen (the
+     * Shizuku label on the dashboard) or while GameCore is in front, because Shizuku shows its own
+     * "Allow GameCore" dialog. Returns a short sentence saying where things stand.
+     */
+    fun requestAccess(): String {
+        if (!initialized) return describe(ShizukuStatus.ERROR)
         try {
-            if (!Shizuku.pingBinder()) { refreshStatus(); return }
-            if (Shizuku.isPreV11()) { mutableStatus.value = ShizukuStatus.UNSUPPORTED; return }
-            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bindUserService()
-            else Shizuku.requestPermission(REQUEST_CODE)
+            when {
+                Shizuku.isPreV11() -> mutableStatus.value = ShizukuStatus.UNSUPPORTED
+                !Shizuku.pingBinder() -> refreshStatus()
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> ensureConnected(force = true)
+                Shizuku.shouldShowRequestPermissionRationale() -> {
+                    // The person chose "Deny and don't ask again" in Shizuku. Only its own list can undo that.
+                    mutableStatus.value = ShizukuStatus.PERMISSION_REQUIRED
+                    return "Shizuku blocks GameCore. Open the Shizuku app, tap Authorized apps and switch GameCore on."
+                }
+                else -> {
+                    mutableStatus.value = ShizukuStatus.PERMISSION_REQUIRED
+                    Shizuku.requestPermission(REQUEST_CODE)
+                }
+            }
         } catch (_: Throwable) { mutableStatus.value = ShizukuStatus.ERROR }
+        return describe(mutableStatus.value)
+    }
+
+    /**
+     * Looks at Shizuku again and, when it is running and GameCore is allowed but not connected yet,
+     * connects. Cheap enough to call from a timer on any thread: real work happens at most every
+     * [REFRESH_MIN_MS]. [force] skips that pause.
+     */
+    fun ensureConnected(force: Boolean = false) {
+        if (!initialized) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastRefreshAt < REFRESH_MIN_MS) return
+        lastRefreshAt = now
+        refreshStatus()
     }
 
     fun refreshStatus() {
         if (!initialized) return
         try {
-            mutableStatus.value = when {
+            val next = when {
                 Shizuku.isPreV11() -> ShizukuStatus.UNSUPPORTED
                 !Shizuku.pingBinder() -> if (isShizukuInstalled()) ShizukuStatus.NOT_RUNNING else ShizukuStatus.NOT_INSTALLED
                 Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> ShizukuStatus.PERMISSION_REQUIRED
                 remoteService == null -> ShizukuStatus.CONNECTING
                 else -> ShizukuStatus.READY
             }
+            mutableStatus.value = next
+            // Allowed and running but not connected: connect now. Before 1.0.15 nothing did this, so
+            // the readers stayed on "no access" until the person found some other way to connect.
+            if (next == ShizukuStatus.CONNECTING) bindUserService()
         } catch (_: Throwable) { mutableStatus.value = ShizukuStatus.ERROR }
     }
 
-    private fun bindUserService() {
+    @Synchronized private fun bindUserService() {
+        val now = SystemClock.elapsedRealtime()
+        if (remoteService != null) return
+        if (bindStartedAt != 0L && now - bindStartedAt < BIND_RETRY_MS) return
         try {
             if (Shizuku.getVersion() < 10) { mutableStatus.value = ShizukuStatus.UNSUPPORTED; return }
+            bindStartedAt = now
             mutableStatus.value = ShizukuStatus.CONNECTING
             Shizuku.bindUserService(userServiceArgs, userServiceConnection)
-        } catch (_: Throwable) { mutableStatus.value = ShizukuStatus.ERROR }
+        } catch (_: Throwable) {
+            bindStartedAt = 0L
+            mutableStatus.value = ShizukuStatus.ERROR
+        }
+    }
+
+    /** Plain-words status for a toast or a hint. */
+    fun describe(status: ShizukuStatus = mutableStatus.value): String = when (status) {
+        ShizukuStatus.NOT_INSTALLED -> "Shizuku is not installed. Install it and start it."
+        ShizukuStatus.NOT_RUNNING -> "Shizuku is not running. Open the Shizuku app and start it."
+        ShizukuStatus.PERMISSION_REQUIRED -> "Tap Allow in the Shizuku window to let GameCore use it."
+        ShizukuStatus.CONNECTING -> "Connecting to Shizuku..."
+        ShizukuStatus.READY -> "Shizuku is active."
+        ShizukuStatus.UNSUPPORTED -> "This Shizuku is too old. Update the Shizuku app."
+        ShizukuStatus.ERROR -> "Shizuku did not answer. Check that it is running, then try again."
     }
 
     /** Blocking binder call: invoke from a worker thread, never the UI thread. */
@@ -101,8 +161,7 @@ object ShizukuController {
         val service = remoteService ?: return "Shizuku service is not connected."
         return try { service.runDiagnostic(commandId) }
         catch (error: Exception) {
-            remoteService = null
-            mutableStatus.value = ShizukuStatus.CONNECTING
+            onCallFailed(error)
             "Shizuku call failed: ${error.message.orEmpty()}"
         }
     }
@@ -124,8 +183,7 @@ object ShizukuController {
         return try {
             PerfCommands.decode(service.runProbe(probeId, argument))
         } catch (error: Exception) {
-            // Keep the connection: if the service really died, onServiceDisconnected says so. Dropping
-            // it here would switch the readouts off until the app restarts, after one bad call.
+            onCallFailed(error)
             PerfCommands.Result(false, "Shizuku call failed: ${error.javaClass.simpleName} ${error.message.orEmpty()}".trim())
         }
     }
@@ -136,9 +194,23 @@ object ShizukuController {
             val reply = call(service)
             Pair(reply.startsWith("ok:"), reply.substringAfter(':').trim())
         } catch (error: Exception) {
-            remoteService = null
-            mutableStatus.value = ShizukuStatus.CONNECTING
+            onCallFailed(error)
             Pair(false, "Shizuku call failed: ${error.message.orEmpty()}")
+        }
+    }
+
+    /**
+     * A failed call does not mean the connection is gone. Only a dead service is dropped, and then a
+     * new one is started at once; anything else keeps the connection so one bad call cannot switch
+     * the readouts off.
+     */
+    private fun onCallFailed(error: Exception) {
+        val service = remoteService ?: return
+        if (error is DeadObjectException || !service.asBinder().isBinderAlive) {
+            remoteService = null
+            bindStartedAt = 0L
+            mutableStatus.value = ShizukuStatus.CONNECTING
+            ensureConnected(force = true)
         }
     }
 

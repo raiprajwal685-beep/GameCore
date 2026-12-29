@@ -52,6 +52,8 @@ import com.gamecore.perf.PerfReading
 import com.gamecore.perf.PerfSampler
 import com.gamecore.recognition.ForegroundAppTracker
 import com.gamecore.runtime.GameCoreSettings
+import com.gamecore.core.shizuku.ShizukuController
+import com.gamecore.runtime.RootAccess
 import com.gamecore.runtime.GameMode
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -85,6 +87,9 @@ class GameOverlayService : Service() {
     private var drawerExpanded = false
     private val tools = ToolState()
     private var hudView: TextView? = null
+    /** Readout pinned where it is: taps go through it to the game. Per session, reset when it ends. */
+    private var hudLocked = false
+    private var hudParams: WindowManager.LayoutParams? = null
     private var pingBusy = false
     private val pingWorker: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -152,7 +157,8 @@ class GameOverlayService : Service() {
         FPS("FPS and load readout", "FPS", OverlayIcons.PULSE, false),
         FLASH("Flashlight", "Torch", OverlayIcons.FLASH, false),
         ROTATION("Rotation lock", "Rotation", OverlayIcons.ROTATE, false),
-        MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false)
+        MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false),
+        LOCK_HUD("Lock readout", "Lock", OverlayIcons.LOCK, false)
     }
 
     /** The six tools the Compact, X Mode and Nostalgia layouts have room for. Core shows them all. */
@@ -496,6 +502,7 @@ class GameOverlayService : Service() {
         Tool.FLASH -> controls.isTorchOn()
         Tool.ROTATION -> controls.isRotationLocked()
         Tool.MAX_BRIGHT -> controls.isMaxBrightness()
+        Tool.LOCK_HUD -> hudLocked
         Tool.SCREENSHOT, Tool.BOOST -> false
     }
 
@@ -523,6 +530,7 @@ class GameOverlayService : Service() {
                     toast("Allow GameCore to modify system settings, then tap again")
                 }
             }
+            Tool.LOCK_HUD -> toggleHudLock()
             Tool.MAX_BRIGHT -> {
                 if (controls.toggleMaxBrightness()) {
                     toast(if (controls.isMaxBrightness()) "Brightness at maximum" else "Brightness restored")
@@ -791,7 +799,7 @@ class GameOverlayService : Service() {
         if (r.via != null) {
             lines.add("Read through ${r.via}")
         } else {
-            lines.add("Start Shizuku and allow GameCore, or grant root, then reopen the overlay.")
+            lines.add(ShizukuController.describe() + " Or give GameCore root.")
         }
         toast(lines.joinToString("\n"), long = true)
     }
@@ -839,9 +847,37 @@ class GameOverlayService : Service() {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
         }
         view.setOnTouchListener(tapOrDrag(lp, KEY_HUD_X, KEY_HUD_Y, null))
+        if (hudLocked) lockParams(lp, true)
         if (runCatching { windows.addView(view, lp) }.isFailure) return null
         hudView = view
+        hudParams = lp
         return view
+    }
+
+    /**
+     * Pins the readout and lets every tap through to the game under it. Android 12 and newer only
+     * pass touches through an overlay that is at most 80 percent opaque, so the window gets
+     * alpha 0.8 while locked; at full opacity the system would block the tap instead.
+     */
+    private fun lockParams(lp: WindowManager.LayoutParams, locked: Boolean) {
+        lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        lp.alpha = if (locked) HUD_LOCKED_ALPHA else 1f
+    }
+
+    private fun toggleHudLock() {
+        val view = hudView
+        if (!hudLocked && view == null) {
+            toast("Start a readout first: FPS, Timer, Stopwatch, Ping or Counter")
+            return
+        }
+        hudLocked = !hudLocked
+        val lp = hudParams
+        if (view != null && lp != null) {
+            lockParams(lp, hudLocked)
+            runCatching { windows.updateViewLayout(view, lp) }
+        }
+        toast(if (hudLocked) "Readout locked. Taps go through to the game" else "Readout unlocked. Drag it to move it")
     }
 
     private fun hudBackground(): PolyDrawable = PolyDrawable(
@@ -851,6 +887,7 @@ class GameOverlayService : Service() {
     private fun removeHud() {
         val view = hudView ?: return
         hudView = null
+        hudParams = null
         runCatching { windows.removeView(view) }
     }
 
@@ -1094,6 +1131,80 @@ class GameOverlayService : Service() {
         }
     }
 
+    /** Overclock and Diablo are the two modes built for rooted phones. */
+    private fun needsRoot(mode: GameMode) = mode == GameMode.OVERCLOCK || mode == GameMode.DIABLO
+
+    /**
+     * Every mode choice goes through here. Root users get any mode with no question. Without root,
+     * Overclock and Diablo ask once whether to run on Shizuku only (the answer is remembered); with
+     * neither root nor Shizuku they explain what is missing and change nothing.
+     */
+    private fun requestMode(mode: GameMode) {
+        if (!needsRoot(mode)) {
+            applyMode(mode)
+            return
+        }
+        // Asking `su` can take a moment (a root manager may show its prompt), so not on the main thread.
+        worker.execute {
+            // The person just chose this mode, so ask again even if root was refused a minute ago.
+            val root = RootAccess.check(force = true)
+            if (!root) ShizukuController.ensureConnected(force = true)
+            val shizuku = ShizukuController.isReady()
+            handler.post {
+                if (destroyed || ending) return@post
+                when {
+                    root -> applyMode(mode)
+                    shizuku && prefs.getBoolean(KEY_SHIZUKU_ONLY, false) -> applyMode(mode)
+                    else -> showRootWarning(mode, shizuku)
+                }
+            }
+        }
+    }
+
+    private fun showRootWarning(mode: GameMode, shizukuReady: Boolean) {
+        dismissPicker()
+        val w = 320
+        val h = 184
+        val card = glassCard(w, h)
+        card.put(tv(mode.label.uppercase() + " NEEDS ROOT", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 12, w - 32, 16)
+        val message = if (shizukuReady) {
+            "This mode is made for rooted phones. Without root, GameCore can run it through Shizuku only. " +
+                "That asks Android for Game Mode performance and nothing more."
+        } else {
+            "This mode is made for rooted phones, and GameCore has neither root nor Shizuku right now. " +
+                "Start Shizuku and allow GameCore (tap SHIZUKU on the dashboard), or give GameCore root, then pick this mode again."
+        }
+        val body = tv(message, 10.5f, Pal.TEXT)
+        body.maxLines = 6
+        body.ellipsize = null
+        body.gravity = Gravity.TOP or Gravity.START
+        body.setLineSpacing(dpf(2f), 1f)
+        card.put(body, 16, 36, w - 32, 86)
+        if (shizukuReady) {
+            val yes = chip("USE SHIZUKU ONLY", 158, 34, 10.5f)
+            yes.isClickable = true
+            yes.isFocusable = true
+            yes.setOnClickListener {
+                prefs.edit().putBoolean(KEY_SHIZUKU_ONLY, true).apply()
+                dismissPicker()
+                applyMode(mode)
+            }
+            card.put(yes, 16, h - 50, 158, 34)
+            val no = chip("CANCEL", 110, 34, 10.5f)
+            no.isClickable = true
+            no.isFocusable = true
+            no.setOnClickListener { dismissPicker() }
+            card.put(no, w - 16 - 110, h - 50, 110, 34)
+        } else {
+            val ok = chip("OK", 110, 34, 10.5f)
+            ok.isClickable = true
+            ok.isFocusable = true
+            ok.setOnClickListener { dismissPicker() }
+            card.put(ok, w - 16 - 110, h - 50, 110, 34)
+        }
+        showPopup(card)
+    }
+
     /** Plain statement of what each mode asks Android for. Overclock and Diablo do not touch clocks. */
     private fun modeNote(mode: GameMode): String = when (mode) {
         GameMode.OVERCLOCK -> "Game Mode performance. Clocks are not changed."
@@ -1174,7 +1285,7 @@ class GameOverlayService : Service() {
         row.isFocusable = true
         row.setOnClickListener {
             dismissPicker()
-            applyMode(mode)
+            requestMode(mode)
         }
         return row
     }
@@ -1237,6 +1348,7 @@ class GameOverlayService : Service() {
         tools.resetWatch()
         tools.resetCounter()
         if (tools.pingOn) tools.togglePing()
+        hudLocked = false
         removeHud()
         // Put back what the tools changed (torch, sound, brightness, rotation).
         controls.restoreTools()
@@ -1757,7 +1869,7 @@ class GameOverlayService : Service() {
         fun cardParams() = LinearLayout.LayoutParams(dp(CORE_CARD_W), dp(64)).apply { bottomMargin = dp(8) }
         for (mode in GameMode.entries) {
             val card = FeatureCard(this, modeIcon(mode), modeLine(mode), modeShort(mode), CORE_CARD_W.toFloat(), 64f)
-            card.setOnClickListener { applyMode(mode) }
+            card.setOnClickListener { requestMode(mode) }
             modeCards[mode] = card
             themed { card.setChosen(shownMode == mode) }
             list.addView(card, cardParams())
@@ -2265,6 +2377,8 @@ class GameOverlayService : Service() {
         private const val KEY_OPEN = "panels_open"
         private const val KEY_TRIGGER_X = "trigger_x"
         private const val KEY_TRIGGER_Y = "trigger_y"
+        private const val HUD_LOCKED_ALPHA = 0.8f
+        private const val KEY_SHIZUKU_ONLY = "overclock_shizuku_only"
         private const val KEY_HUD_X = "hud_x"
         private const val KEY_HUD_Y = "hud_y"
         private const val TAG_LEFT = "core_left"

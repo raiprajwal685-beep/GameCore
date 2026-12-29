@@ -30,6 +30,8 @@ import com.gamecore.perf.PerfReading
 import com.gamecore.perf.PerfSampler
 import com.gamecore.runtime.GameCoreSettings
 import com.gamecore.runtime.OverlayController
+import com.gamecore.runtime.RootAccess
+import com.gamecore.core.shizuku.ShizukuController
 import com.gamecore.runtime.TelemetryReader
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
@@ -146,6 +148,19 @@ fun DashboardScreen() {
             delay(3_000L)
         }
     }
+    // Footer dots: green while root or Shizuku really works. Shizuku is asked to connect whenever the
+    // dashboard comes to the front, so granting it in the Shizuku app takes effect at once.
+    var rootActive by remember { mutableStateOf(RootAccess.cached() == true) }
+    var shizukuActive by remember { mutableStateOf(ShizukuController.isReady()) }
+    LaunchedEffect(resumed) {
+        if (!resumed) return@LaunchedEffect
+        ShizukuController.ensureConnected(force = true)
+        while (true) {
+            shizukuActive = ShizukuController.isReady()
+            rootActive = withContext(Dispatchers.IO) { RootAccess.check() }
+            delay(1_500L)
+        }
+    }
     // CPU and GPU load need Shizuku or root; without them the tiles stay dashes and say why when tapped.
     val perfSampler = remember { PerfSampler() }
     var perfReading by remember { mutableStateOf<PerfReading?>(null) }
@@ -197,6 +212,23 @@ fun DashboardScreen() {
             onRoot = { rootShellOpen = true },
             onShizuku = { shizukuOpen = true },
             onBooster = { boosterOpen = true },
+            rootActive = rootActive,
+            shizukuActive = shizukuActive,
+            onRootDot = {
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { RootAccess.check(force = true) }
+                    rootActive = ok
+                    android.widget.Toast.makeText(
+                        context,
+                        if (ok) "Root is active." else "No root. Allow GameCore in your root manager (KernelSU or Magisk), then tap again.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            onShizukuDot = {
+                val message = ShizukuController.requestAccess()
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            },
             currentMode = savedMode,
             gameDetails = gameDetails,
             hasUsageAccess = usageAccess,
