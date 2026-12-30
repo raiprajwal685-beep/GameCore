@@ -10,6 +10,7 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -28,6 +29,7 @@ import android.widget.TextView
 import androidx.core.graphics.PathParser
 import com.gamecore.runtime.GameMode
 import kotlin.math.PI
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Colours of one performance mode: the accent, a lighter tone for text and highlights, a deeper tone for fills. */
@@ -1208,5 +1210,436 @@ internal class FeatureCard(
         animate().scaleX(1.08f).scaleY(1.08f).setStartDelay(0L).setDuration(110L).withEndAction {
             animate().scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(190L).start()
         }.start()
+    }
+}
+
+
+/**
+ * The Neon Frame layout: a glowing, angular outline hugging the screen edges, with the CPU, GPU,
+ * RAM and battery gauges built into its sides and the frame rate in the tab at the bottom. It only
+ * draws; the window it sits in lets every touch through to the game. The glow is a few strokes of
+ * different widths, not a blur, so it costs nothing to draw and nothing runs between updates.
+ */
+internal class NeonFrameView(context: Context) : View(context) {
+    private val density = resources.displayMetrics.density
+
+    var cpu: Float? = null
+    var gpu: Float? = null
+    var ram: Float? = null
+    var battery: Float? = null
+    var cpuText: String = "\u2014"
+    var gpuText: String = "\u2014"
+    var ramText: String = "\u2014"
+    var batteryText: String = "\u2014"
+    var fpsText: String = "\u2014"
+    var frameText: String = ""
+
+    /** How much of the outline is drawn, 0 to 1. The startup animation runs it from 0 to 1. */
+    var reveal: Float = 1f
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** Where a bright streak is on its way round the outline, 0 to 1, or -1 when there is none. */
+    var pulse: Float = -1f
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** Camera cutout depth in px on the left and right; the frame starts after it. */
+    var insetLeft: Int = 0
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var insetRight: Int = 0
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val outline = Path()
+    private val outside = Path()
+    private val inner = Path()
+    private val drawn = Path()
+    private val streak = Path()
+    private val measure = PathMeasure()
+    private val matrix = Matrix()
+    private val box = RectF()
+    private val dash = DashPathEffect(floatArrayOf(9f * density, 6f * density), 0f)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+
+    init {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val margin = 3f * density
+        val l = insetLeft + margin
+        val t = margin
+        val r = width - insetRight - margin
+        val b = height - margin
+        val w = r - l
+        val h = b - t
+        if (w < 160f * density || h < 120f * density) return
+        outline.reset()
+        var i = 0
+        while (i + 1 < SHAPE.size) {
+            val x = l + SHAPE[i] * w
+            val y = t + SHAPE[i + 1] * h
+            if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
+            i += 2
+        }
+        outline.close()
+        val progress = reveal.coerceIn(0f, 1f)
+
+        // A faint haze between the outline and the screen edge.
+        outside.reset()
+        outside.fillType = Path.FillType.EVEN_ODD
+        outside.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+        outside.addPath(outline)
+        fill.color = Accent.deepA((30f * progress).toInt())
+        canvas.drawPath(outside, fill)
+
+        // The glowing line: wide and faint, narrower and brighter, then a pale core.
+        val line: Path = if (progress >= 0.999f) {
+            outline
+        } else {
+            measure.setPath(outline, false)
+            drawn.reset()
+            measure.getSegment(0f, measure.length * progress, drawn, true)
+            drawn
+        }
+        strokePath(canvas, line, 12f, Accent.a(26))
+        strokePath(canvas, line, 7f, Accent.a(60))
+        strokePath(canvas, line, 3.4f, Accent.a(150))
+        strokePath(canvas, line, 1.4f, Accent.pale)
+
+        // A second, dashed line a little inside, like the double rail of the reference.
+        inner.set(outline)
+        matrix.setScale(1f - 18f * density / w, 1f - 18f * density / h, l + w / 2f, t + h / 2f)
+        inner.transform(matrix)
+        stroke.pathEffect = dash
+        strokePath(canvas, inner, 1f, Accent.lightA((90f * progress).toInt()))
+        stroke.pathEffect = null
+
+        if (pulse in 0f..1f) {
+            measure.setPath(outline, false)
+            val length = measure.length
+            val start = pulse * length
+            val tail = length * 0.18f
+            streak.reset()
+            measure.getSegment(start, min(start + tail, length), streak, true)
+            if (start + tail > length) measure.getSegment(0f, start + tail - length, streak, true)
+            strokePath(canvas, streak, 7f, Accent.lightA(110))
+            strokePath(canvas, streak, 2.4f, Color.argb(235, 255, 255, 255))
+        }
+
+        if (progress < 0.55f) return
+
+        // Gauges: CPU on the left edge, GPU on the right edge, RAM and battery along the bottom.
+        val gaugeTop = t + 0.32f * h
+        val gaugeBottom = t + 0.78f * h
+        gaugeVertical(canvas, l + 12f * density, gaugeTop, gaugeBottom, cpu, "CPU", cpuText, false)
+        gaugeVertical(canvas, r - 12f * density - 5f * density, gaugeTop, gaugeBottom, gpu, "GPU", gpuText, true)
+        val gaugeY = t + 0.90f * h - 16f * density
+        gaugeHorizontal(canvas, l + 0.10f * w, l + 0.32f * w, gaugeY, ram, "RAM", ramText)
+        gaugeHorizontal(canvas, l + 0.68f * w, l + 0.90f * w, gaugeY, battery, "BAT", batteryText)
+
+        // The tab at the bottom centre: frame rate, with the frame time beside it.
+        val centreX = l + w / 2f
+        val middle = t + 0.935f * h
+        text.letterSpacing = 0f
+        text.textAlign = Paint.Align.CENTER
+        text.color = Color.WHITE
+        text.textSize = 22f * density
+        canvas.drawText(fpsText, centreX, middle + 0.36f * 22f * density, text)
+        val half = text.measureText(fpsText) / 2f
+        text.textSize = 9f * density
+        text.letterSpacing = 0.15f
+        text.color = Accent.light
+        text.textAlign = Paint.Align.RIGHT
+        canvas.drawText("FPS", centreX - half - 6f * density, middle + 3.2f * density, text)
+        text.letterSpacing = 0f
+        text.color = Pal.MUTED
+        text.textAlign = Paint.Align.LEFT
+        canvas.drawText(frameText, centreX + half + 6f * density, middle + 3.2f * density, text)
+    }
+
+    private fun strokePath(canvas: Canvas, path: Path, widthDp: Float, color: Int) {
+        stroke.strokeWidth = widthDp * density
+        stroke.color = color
+        canvas.drawPath(path, stroke)
+    }
+
+    private fun gaugeVertical(
+        canvas: Canvas, x: Float, top: Float, bottom: Float, fraction: Float?,
+        label: String, value: String, alignRight: Boolean
+    ) {
+        val count = 14
+        val gap = 2f * density
+        val segment = ((bottom - top) - gap * (count - 1)) / count
+        val thickness = 5f * density
+        val filled = ((fraction ?: 0f).coerceIn(0f, 1f) * count).roundToInt()
+        for (i in 0 until count) {
+            val low = bottom - i * (segment + gap)
+            box.set(x, low - segment, x + thickness, low)
+            fill.color = when {
+                i >= filled -> Color.argb(40, 255, 255, 255)
+                i == filled - 1 -> Accent.pale
+                else -> Accent.main
+            }
+            canvas.drawRoundRect(box, density, density, fill)
+        }
+        text.textAlign = if (alignRight) Paint.Align.RIGHT else Paint.Align.LEFT
+        val edge = if (alignRight) x + thickness else x
+        text.letterSpacing = 0.12f
+        text.color = Accent.light
+        text.textSize = 9f * density
+        canvas.drawText(label, edge, top - 22f * density, text)
+        text.letterSpacing = 0f
+        text.color = Color.WHITE
+        text.textSize = 13f * density
+        canvas.drawText(value, edge, top - 7f * density, text)
+    }
+
+    private fun gaugeHorizontal(
+        canvas: Canvas, x0: Float, x1: Float, y: Float, fraction: Float?, label: String, value: String
+    ) {
+        val count = 16
+        val gap = 2f * density
+        val segment = ((x1 - x0) - gap * (count - 1)) / count
+        val thickness = 5f * density
+        val filled = ((fraction ?: 0f).coerceIn(0f, 1f) * count).roundToInt()
+        for (i in 0 until count) {
+            val left = x0 + i * (segment + gap)
+            box.set(left, y, left + segment, y + thickness)
+            fill.color = when {
+                i >= filled -> Color.argb(40, 255, 255, 255)
+                i == filled - 1 -> Accent.pale
+                else -> Accent.main
+            }
+            canvas.drawRoundRect(box, density, density, fill)
+        }
+        text.textAlign = Paint.Align.LEFT
+        text.letterSpacing = 0.12f
+        text.color = Accent.light
+        text.textSize = 9f * density
+        canvas.drawText(label, x0, y - 6f * density, text)
+        text.letterSpacing = 0f
+        text.textAlign = Paint.Align.RIGHT
+        text.color = Color.WHITE
+        text.textSize = 12f * density
+        canvas.drawText(value, x1, y - 6f * density, text)
+    }
+
+    private companion object {
+        /** The outline as fractions of the usable area, clockwise from the left: angled corners and a tab top and bottom. */
+        val SHAPE = floatArrayOf(
+            0.000f, 0.200f, 0.060f, 0.100f, 0.340f, 0.100f, 0.385f, 0.030f,
+            0.615f, 0.030f, 0.660f, 0.100f, 0.940f, 0.100f, 1.000f, 0.200f,
+            1.000f, 0.800f, 0.940f, 0.900f, 0.660f, 0.900f, 0.615f, 0.970f,
+            0.385f, 0.970f, 0.340f, 0.900f, 0.060f, 0.900f, 0.000f, 0.800f
+        )
+    }
+}
+
+/**
+ * One of the two Energy Rails: a slim glass bar flush with a screen edge, with a bright conduit
+ * along that edge, a readout on top, segments that light from the bottom, and a small arrow that
+ * says which way its flyout opens. The whole bar is one touch target.
+ */
+internal class EnergyRailView(
+    context: Context,
+    private val title: String,
+    private val onRight: Boolean
+) : View(context) {
+    private val density = resources.displayMetrics.density
+
+    var fraction: Float? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var value: String = "\u2014"
+        set(v) {
+            field = v
+            invalidate()
+        }
+    var caption: String = ""
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    /** Whether the flyout beside this rail is open, which flips the arrow. */
+    var open: Boolean = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    private val body = Path()
+    private val box = RectF()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val d = density
+        val cut = 10f * d
+        body.reset()
+        if (!onRight) {
+            body.moveTo(0f, 0f); body.lineTo(w - cut, 0f); body.lineTo(w, cut)
+            body.lineTo(w, h - cut); body.lineTo(w - cut, h); body.lineTo(0f, h)
+        } else {
+            body.moveTo(w, 0f); body.lineTo(cut, 0f); body.lineTo(0f, cut)
+            body.lineTo(0f, h - cut); body.lineTo(cut, h); body.lineTo(w, h)
+        }
+        body.close()
+        fill.color = Pal.GLASS
+        canvas.drawPath(body, fill)
+        line.strokeWidth = d
+        line.color = Pal.GLASS_EDGE
+        canvas.drawPath(body, line)
+
+        // The conduit along the screen edge.
+        val edgeX = if (onRight) w - 2f * d else 2f * d
+        line.strokeWidth = 2f * d
+        line.color = Accent.a(215)
+        canvas.drawLine(edgeX, 6f * d, edgeX, h - 6f * d, line)
+
+        val centre = w / 2f + (if (onRight) -1f else 1f) * d
+        text.letterSpacing = 0f
+        text.color = Color.WHITE
+        text.textSize = 13f * d
+        canvas.drawText(value, centre, 24f * d, text)
+        text.color = Pal.MUTED
+        text.textSize = 7.5f * d
+        canvas.drawText(caption, centre, 35f * d, text)
+
+        val count = 16
+        val gap = 2f * d
+        val top = 46f * d
+        val bottom = h - 36f * d
+        val segment = ((bottom - top) - gap * (count - 1)) / count
+        val segW = w - 22f * d
+        val left = centre - segW / 2f
+        val filled = ((fraction ?: 0f).coerceIn(0f, 1f) * count).roundToInt()
+        for (i in 0 until count) {
+            val low = bottom - i * (segment + gap)
+            box.set(left, low - segment, left + segW, low)
+            fill.color = when {
+                i >= filled -> Color.argb(34, 255, 255, 255)
+                i == filled - 1 -> Accent.pale
+                else -> Accent.a(230)
+            }
+            canvas.drawRoundRect(box, d, d, fill)
+        }
+
+        text.color = Accent.light
+        text.textSize = 8.5f * d
+        text.letterSpacing = 0.12f
+        canvas.drawText(title, centre, h - 20f * d, text)
+        text.letterSpacing = 0f
+
+        // An arrow that points where the flyout will go, or back when it is open.
+        val towardCentre = !onRight
+        val pointsRight = if (open) !towardCentre else towardCentre
+        val ay = h - 10f * d
+        val sign = if (pointsRight) 1f else -1f
+        line.strokeWidth = 1.6f * d
+        line.color = Accent.light
+        canvas.drawLine(centre - 3f * d * sign, ay - 4f * d, centre + 3f * d * sign, ay, line)
+        canvas.drawLine(centre + 3f * d * sign, ay, centre - 3f * d * sign, ay + 4f * d, line)
+    }
+}
+
+/**
+ * The hub of the Orbit layout: a round glass button whose ring shows the CPU load and whose
+ * middle shows the frame rate. In the collapsed state it is the whole overlay.
+ */
+internal class OrbitHubView(context: Context) : View(context) {
+    private val density = resources.displayMetrics.density
+
+    var load: Float? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var fpsText: String = "\u2014"
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val oval = RectF()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+
+    init {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val side = min(width, height).toFloat()
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = side / 2f - 2f * density
+        fill.color = Pal.GLASS
+        canvas.drawCircle(cx, cy, radius, fill)
+        ring.strokeWidth = density
+        ring.color = Accent.lightA(170)
+        canvas.drawCircle(cx, cy, radius, ring)
+
+        val inset = side * 0.11f
+        oval.set(cx - radius + inset, cy - radius + inset, cx + radius - inset, cy + radius - inset)
+        ring.strokeWidth = side * 0.07f
+        ring.color = Color.argb(40, 255, 255, 255)
+        canvas.drawArc(oval, 0f, 360f, false, ring)
+        val f = load
+        if (f != null) {
+            ring.color = Accent.main
+            canvas.drawArc(oval, -90f, 360f * f.coerceIn(0f, 1f), false, ring)
+        }
+
+        text.letterSpacing = 0f
+        text.color = Color.WHITE
+        text.textSize = side * 0.30f
+        canvas.drawText(fpsText, cx, cy + side * 0.08f, text)
+        text.color = Accent.light
+        text.textSize = side * 0.14f
+        text.letterSpacing = 0.15f
+        canvas.drawText("FPS", cx, cy + side * 0.27f, text)
+        text.letterSpacing = 0f
     }
 }

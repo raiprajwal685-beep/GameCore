@@ -64,7 +64,9 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * In-game overlay with four live-switching layouts (Core, Compact, X Mode, Nostalgia).
@@ -159,8 +161,14 @@ class GameOverlayService : Service() {
         }
     }
 
-    private enum class Overlay(val label: String) {
-        CORE("Core Mode"), COMPACT("Compact"), X_MODE("X Mode"), NOSTALGIA("Nostalgia");
+    private enum class Overlay(val label: String, val note: String) {
+        CORE("Core Mode", "Two full-height side panels"),
+        COMPACT("Compact", "One draggable card with tabs"),
+        X_MODE("X Mode", "A dock along the bottom edge"),
+        NOSTALGIA("Nostalgia", "A slim bar along the top edge"),
+        FRAME("Neon Frame", "A glowing outline round the screen"),
+        RAIL("Energy Rail", "Two slim rails, tap one to open it"),
+        ORBIT("Orbit", "A round hub, tools fan out around it");
 
         fun next() = entries[(ordinal + 1) % entries.size]
     }
@@ -223,10 +231,11 @@ class GameOverlayService : Service() {
         render()
     }
 
-    /** Full-height side panels need a wide screen, so portrait shows the Compact card instead. */
+    /** Side panels, the frame and the rails need a wide screen, so portrait shows the Compact card instead. */
     private fun activeLayout(): Overlay {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        return if (overlay == Overlay.CORE && !landscape) Overlay.COMPACT else overlay
+        val needsWidth = overlay == Overlay.CORE || overlay == Overlay.FRAME || overlay == Overlay.RAIL
+        return if (needsWidth && !landscape) Overlay.COMPACT else overlay
     }
     private var overlay: Overlay
         get() = runCatching { Overlay.valueOf(prefs.getString(KEY_OVERLAY, Overlay.CORE.name) ?: Overlay.CORE.name) }
@@ -388,6 +397,9 @@ class GameOverlayService : Service() {
                 Overlay.COMPACT -> addWindow(buildCompact(), Gravity.TOP or Gravity.START, dp(36), dp(28), true)
                 Overlay.X_MODE -> addWindow(buildXMode(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, false)
                 Overlay.NOSTALGIA -> addWindow(buildNostalgia(), Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, 0, false)
+                Overlay.FRAME -> buildFrame()
+                Overlay.RAIL -> buildRail()
+                Overlay.ORBIT -> buildOrbit()
             }
         }
         updateHud()
@@ -415,6 +427,10 @@ class GameOverlayService : Service() {
         sweeper?.cancel()
         sweeper = null
         picker = null
+        handler.removeCallbacks(framePulseLoop)
+        framePulseAnim?.cancel()
+        framePulseAnim = null
+        frameNeon = null
     }
 
     private fun addWindow(
@@ -426,17 +442,21 @@ class GameOverlayService : Service() {
         fullHeight: Boolean = false,
         intoCutout: Boolean = false,
         watchOutside: Boolean = false,
+        fullWidth: Boolean = false,
+        passThrough: Boolean = false,
         touch: ((WindowManager.LayoutParams) -> View.OnTouchListener)? = null
     ) {
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        if (fullHeight) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (fullHeight || fullWidth) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        // A pass-through window is only looked at: every touch goes on to the game underneath.
+        if (passThrough) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (watchOutside) {
             // Touches outside still reach the game; the window is only told that one happened.
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         }
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (fullWidth) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT,
             if (fullHeight) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags,
@@ -445,6 +465,9 @@ class GameOverlayService : Service() {
         lp.gravity = grav
         lp.x = x
         lp.y = y
+        // Android 12 and later blocks taps that pass through another app's window that is more than
+        // 80% opaque, so a window that only looks is drawn a little see-through.
+        if (passThrough) lp.alpha = FRAME_ALPHA
         // Most windows stay inside the safe area; the Core side panels are drawn into the camera
         // cutout (their controls are inset by the cutout depth).
         if (Build.VERSION.SDK_INT >= 28) {
@@ -1116,6 +1139,7 @@ class GameOverlayService : Service() {
                     TAG_LEFT -> v.translationX = -width
                     TAG_RIGHT -> v.translationX = width
                     TAG_TRIGGER -> v.scaleY = 0.4f
+                    TAG_FRAME -> v.translationY = 0f
                     else -> v.translationY = dpf(12f)
                 }
                 v.animate().cancel()
@@ -1126,6 +1150,7 @@ class GameOverlayService : Service() {
                     .setInterpolator(if (v.tag == TAG_LEFT || v.tag == TAG_RIGHT) OvershootInterpolator(0.6f) else DecelerateInterpolator())
                     .start()
                 introKits[v]?.let { playIntro(it) }
+                if (v.tag == TAG_FRAME) playFrameIntro()
             }
         })
     }
@@ -1265,6 +1290,15 @@ class GameOverlayService : Service() {
     // Performance mode ------------------------------------------------------------------------
 
     private var picker: View? = null
+
+    /** Energy Rail: which flyout is open, 0 none, 1 the tools beside the left rail, 2 the levels beside the right one. */
+    private var railFlyout = 0
+
+    /** Orbit: whether the ring of tools is fanned out around the hub. */
+    private var orbitFan = false
+
+    private var frameNeon: NeonFrameView? = null
+    private var framePulseAnim: ValueAnimator? = null
 
     /**
      * Saves the mode (the dashboard shows the same one) and, if a game session is running, applies
@@ -1653,14 +1687,64 @@ class GameOverlayService : Service() {
         return view
     }
 
+    /** Tap opens the list of layouts; a long press goes straight to the next one. */
     private fun switchButton(size: Int): CircleIconButton {
-        val next = activeLayout().next()
-        val button = CircleIconButton(this, OverlayIcons.SWITCH, "Switch overlay layout, next is ${next.label}", size)
-        button.setOnClickListener {
-            overlay = next
-            render()
+        val button = CircleIconButton(this, OverlayIcons.SWITCH, "Choose the overlay layout", size)
+        button.setOnClickListener { showLayoutPicker() }
+        button.setOnLongClickListener {
+            chooseLayout(overlay.next())
+            true
         }
         return button
+    }
+
+    private fun chooseLayout(layout: Overlay) {
+        if (layout == overlay) return
+        overlay = layout
+        railFlyout = 0
+        orbitFan = false
+        transition { render() }
+    }
+
+    /** Small centred list of the layouts. Tapping a row switches to it, tapping outside closes it. */
+    private fun showLayoutPicker() {
+        if (picker != null) {
+            dismissPicker()
+            return
+        }
+        val layouts = Overlay.entries
+        val rowH = 36
+        val w = 300
+        val h = 40 + layouts.size * rowH + 8
+        val card = glassCard(w, h)
+        card.put(tv("OVERLAY LAYOUT", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 12, 220, 16)
+        layouts.forEachIndexed { index, layout ->
+            card.put(layoutRow(layout, layout == overlay, w - 16, rowH - 4), 8, 36 + index * rowH, w - 16, rowH - 4)
+        }
+        showPopup(card)
+    }
+
+    private fun layoutRow(layout: Overlay, selected: Boolean, w: Int, h: Int): View {
+        val row = fixedFrame(w, h)
+        row.background = PolyDrawable(
+            if (selected) Accent.a(46) else Color.argb(14, 255, 255, 255),
+            if (selected) Accent.lightA(190) else Color.TRANSPARENT,
+            dpf(1f),
+            cutPoints(w.toFloat(), h.toFloat(), 8f, 0f, 8f, 0f),
+            w.toFloat(),
+            h.toFloat()
+        )
+        row.put(tv(layout.label.uppercase(), 11f, if (selected) Color.WHITE else Pal.TEXT, true, 0.06f), 12, 3, w - 48, 15)
+        row.put(tv(layout.note, 9.5f, Pal.MUTED), 12, 18, w - 40, 13)
+        if (selected) row.put(tv("\u2713", 14f, Pal.CRIMSON_LIGHT, true, 0f, Gravity.CENTER), w - 30, 3, 22, h - 6)
+        row.contentDescription = layout.label + (if (selected) ", selected" else "")
+        row.isClickable = true
+        row.isFocusable = true
+        row.setOnClickListener {
+            dismissPicker()
+            chooseLayout(layout)
+        }
+        return row
     }
 
     private fun collapseButton(size: Int): CircleIconButton {
@@ -1793,6 +1877,294 @@ class GameOverlayService : Service() {
             row.addView(view, lp)
         }
         return row
+    }
+
+    // Where a draggable window goes: its saved spot, kept on screen, or the default ---------------
+
+    private fun savedSpot(keyX: String, keyY: String, defX: Int, defY: Int, wDp: Int, hDp: Int): Pair<Int, Int> {
+        val metrics = resources.displayMetrics
+        val maxX = (metrics.widthPixels - dp(wDp)).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - dp(hDp)).coerceAtLeast(0)
+        val savedX = prefs.getInt(keyX, -1)
+        val savedY = prefs.getInt(keyY, -1)
+        return (if (savedX >= 0) savedX else defX).coerceIn(0, maxX) to (if (savedY >= 0) savedY else defY).coerceIn(0, maxY)
+    }
+
+    // Neon Frame: a glowing outline round the screen, plus a small control strip --------------------
+
+    private val framePulseLoop = object : Runnable {
+        override fun run() {
+            val neon = frameNeon ?: return
+            if (destroyed || ending || !animationsOn()) return
+            framePulseAnim?.cancel()
+            framePulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1700L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { neon.pulse = it.animatedValue as Float }
+                start()
+            }
+            handler.postDelayed({ neon.pulse = -1f }, 1750L)
+            handler.postDelayed(this, FRAME_PULSE_EVERY_MS)
+        }
+    }
+
+    /** The outline draws itself round the screen, then a bright streak runs round it now and then. */
+    private fun playFrameIntro() {
+        val neon = frameNeon ?: return
+        if (!animationsOn()) return
+        neon.reveal = 0f
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 950L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { neon.reveal = it.animatedValue as Float }
+            start()
+        }
+        handler.removeCallbacks(framePulseLoop)
+        handler.postDelayed(framePulseLoop, 1500L)
+    }
+
+    private fun buildFrame() {
+        val root = FrameLayout(this)
+        root.tag = TAG_FRAME
+        val neon = NeonFrameView(this)
+        root.addView(neon, FrameLayout.LayoutParams(MATCH, MATCH))
+        frameNeon = neon
+        themed { neon.invalidate() }
+        live {
+            neon.cpu = fraction(perf.cpuPercent)
+            neon.cpuText = pct(perf.cpuPercent)
+            neon.gpu = gpuFraction()
+            neon.gpuText = gpuText()
+            neon.ram = snap.ramUsedFraction
+            neon.ramText = gb(snap.ramUsedGb)
+            neon.battery = snap.batteryPercent?.let { it / 100f }
+            neon.batteryText = pct(snap.batteryPercent)
+            neon.fpsText = fpsText()
+            neon.frameText = perf.frameMs?.let { oneDecimal(it) + (if (perf.fpsFromScreen) " ms screen" else " ms") }
+                ?: shortWhy(perf.fpsNote)
+            neon.invalidate()
+        }
+        // The outline only draws: every touch goes through it to the game.
+        addWindow(root, Gravity.TOP or Gravity.START, 0, 0, false, fullHeight = true, fullWidth = true, passThrough = true)
+
+        val metrics = resources.displayMetrics
+        val spot = savedSpot(
+            KEY_FRAME_X, KEY_FRAME_Y, dp(72), (metrics.heightPixels - dp(FRAME_STRIP_H)) / 2, FRAME_STRIP_W, FRAME_STRIP_H
+        )
+        addWindow(frameStrip(), Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
+            tapOrDrag(lp, KEY_FRAME_X, KEY_FRAME_Y, null)
+        })
+        handler.removeCallbacks(framePulseLoop)
+        if (animationsOn()) handler.postDelayed(framePulseLoop, 3000L)
+    }
+
+    /** The only part of the frame that takes touches: mode, frame rate, layout, collapse, close and the tools. */
+    private fun frameStrip(): View {
+        val w = FRAME_STRIP_W
+        val card = glassCard(w, FRAME_STRIP_H)
+        card.put(modeChip(116, 28, 10f), 8, 8, 116, 28)
+        val fpsChip = chip(fpsText(), 52, 28, 11f)
+        fpsChip.isClickable = true
+        fpsChip.isFocusable = true
+        fpsChip.contentDescription = "Frame rate, tap for details"
+        fpsChip.setOnClickListener { explainPerf() }
+        live { fpsChip.text = fpsText() }
+        card.put(fpsChip, 128, 8, 52, 28)
+        card.put(switchButton(30), 186, 7, 30, 30)
+        card.put(collapseButton(30), 220, 7, 30, 30)
+        card.put(closeButton(30), 254, 7, 30, 30)
+        classicTools.forEachIndexed { index, tool ->
+            card.put(toolButton(tool), 8 + index * 46, 48, 40, 40)
+        }
+        return card
+    }
+
+    // Energy Rail: two slim rails on the screen edges, each opens a flyout ---------------------------
+
+    private fun buildRail() {
+        val metrics = resources.displayMetrics
+        val screenDp = (metrics.heightPixels / metrics.density).toInt()
+        val railH = (screenDp * 0.64f).toInt().coerceIn(276, 340).coerceAtMost(screenDp - 8)
+        addWindow(railSide(true, railH), Gravity.START or Gravity.CENTER_VERTICAL, 0, 0, false)
+        addWindow(railSide(false, railH), Gravity.END or Gravity.CENTER_VERTICAL, 0, 0, false)
+    }
+
+    private fun railCaption(): String =
+        if (perf.fpsFromScreen) "SCREEN" else perf.frameMs?.let { oneDecimal(it) + "ms" } ?: shortWhy(perf.fpsNote)
+
+    /** One rail with its flyout when that one is open. The left rail is the frame rate, the right one the battery. */
+    private fun railSide(left: Boolean, h: Int): View {
+        val id = if (left) 1 else 2
+        val open = railFlyout == id
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        row.gravity = Gravity.CENTER_VERTICAL
+
+        val rail = EnergyRailView(this, if (left) "FPS" else "BAT", !left)
+        rail.open = open
+        rail.contentDescription = if (left) "Frame rate rail, tap for the tools" else "Battery rail, tap for the levels"
+        rail.setOnClickListener {
+            railFlyout = if (railFlyout == id) 0 else id
+            render(animate = false)
+        }
+        if (left) {
+            live {
+                rail.fraction = fpsFraction()
+                rail.value = fpsText()
+                rail.caption = railCaption()
+            }
+        } else {
+            live {
+                rail.fraction = snap.batteryPercent?.let { it / 100f }
+                rail.value = pct(snap.batteryPercent)
+                rail.caption = temp(snap.batteryTempC)
+            }
+        }
+        themed { rail.invalidate() }
+
+        val railParams = LinearLayout.LayoutParams(dp(RAIL_W), dp(h))
+        val flyout: View? = if (!open) null else if (left) railTools(h) else railLevels(h)
+        val flyParams = LinearLayout.LayoutParams(dp(FLY_W), dp(h))
+        if (left) {
+            row.addView(rail, railParams)
+            if (flyout != null) row.addView(flyout, flyParams)
+        } else {
+            if (flyout != null) row.addView(flyout, flyParams)
+            row.addView(rail, railParams)
+        }
+        return row
+    }
+
+    /** Left flyout: the mode, the six tools and the layout, collapse and close buttons. */
+    private fun railTools(h: Int): View {
+        val card = glassCard(FLY_W, h)
+        card.put(modeChip(176, 30, 10.5f), 10, 10, 176, 30)
+        classicTools.forEachIndexed { index, tool ->
+            card.put(toolTile(tool, 84f, 56f, 10f), 10 + (index % 2) * 92, 48 + (index / 2) * 60, 84, 56)
+        }
+        val y = 48 + 3 * 60 + 4
+        card.put(switchButton(30), 43, y, 30, 30)
+        card.put(collapseButton(30), 83, y, 30, 30)
+        card.put(closeButton(30), 123, y, 30, 30)
+        return card
+    }
+
+    /** Right flyout: volume, brightness, the three switches and the live numbers. */
+    private fun railLevels(h: Int): View {
+        val card = glassCard(FLY_W, h)
+        card.put(levelRow(Level.VOLUME), 10, 10, 176, 44)
+        card.put(levelRow(Level.BRIGHTNESS), 10, 58, 176, 44)
+        Toggle.entries.forEachIndexed { index, toggle ->
+            card.put(toggleTile(toggle, 56f, 52f, 9.5f), 10 + index * 61, 110, 56, 52)
+        }
+        card.put(
+            statsRow(listOf<Pair<String, () -> String>>("FPS" to { fpsText() }, "CPU" to { pct(perf.cpuPercent) }, "GPU" to { gpuText() })),
+            10, 172, 176, 18
+        )
+        card.put(
+            statsRow(listOf<Pair<String, () -> String>>("RAM" to { gb(snap.ramUsedGb) }, "TEMP" to { temp(snap.batteryTempC) })),
+            10, 194, 176, 18
+        )
+        return card
+    }
+
+    // Orbit: a round hub; tap it and the tools fan out around it -------------------------------------
+
+    private fun buildOrbit() {
+        val fan = orbitFan
+        val size = if (fan) ORBIT_FAN else ORBIT_HUB
+        val root = fixedFrame(size, size)
+        root.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        val centre = size / 2
+        val hubSize = if (fan) 68 else 56
+
+        val hub = OrbitHubView(this)
+        live {
+            hub.load = fraction(perf.cpuPercent)
+            hub.fpsText = fpsText()
+        }
+        themed { hub.invalidate() }
+        root.put(hub, centre - hubSize / 2, centre - hubSize / 2, hubSize, hubSize)
+
+        if (fan) {
+            hub.isClickable = true
+            hub.isFocusable = true
+            hub.contentDescription = "Close the tool ring"
+            hub.setOnClickListener {
+                orbitFan = false
+                render()
+            }
+            root.put(
+                statsRow(listOf<Pair<String, () -> String>>("CPU" to { pct(perf.cpuPercent) }, "GPU" to { gpuText() })),
+                centre - 60, centre + 38, 120, 16
+            )
+            root.put(
+                statsRow(listOf<Pair<String, () -> String>>("RAM" to { gb(snap.ramUsedGb) }, "TEMP" to { temp(snap.batteryTempC) })),
+                centre - 60, centre + 56, 120, 16
+            )
+            val modeButton = CircleIconButton(
+                this, modeIcon(GameCoreSettings(this).load().selectedMode), "Performance mode, tap to change", 44
+            )
+            modeButton.setOnClickListener { showModePicker() }
+            themed { modeButton.primary() }
+            val ring: List<View> = listOf(
+                modeButton,
+                toolButton(Tool.SCREENSHOT), toolButton(Tool.RECORD), toolButton(Tool.TIMER),
+                switchButton(44),
+                toolButton(Tool.COUNTER), toolButton(Tool.STOPWATCH), toolButton(Tool.BOOST)
+            )
+            ring.forEachIndexed { index, button ->
+                val angle = Math.toRadians(-90.0 + index * 45.0)
+                val bx = centre + (ORBIT_RING * cos(angle)).roundToInt() - 20
+                val by = centre + (ORBIT_RING * sin(angle)).roundToInt() - 20
+                root.put(button, bx, by, 40, 40)
+                popOut(button, centre - 20 - bx, centre - 20 - by, index)
+            }
+            root.put(closeButton(28), 4, 4, 28, 28)
+            root.put(collapseButton(28), size - 32, 4, 28, 28)
+        }
+
+        val metrics = resources.displayMetrics
+        val spot = savedSpot(
+            KEY_ORBIT_X, KEY_ORBIT_Y,
+            metrics.widthPixels - dp(ORBIT_HUB) - dp(24), (metrics.heightPixels - dp(ORBIT_HUB)) / 2,
+            ORBIT_HUB, ORBIT_HUB
+        )
+        if (fan) {
+            // Open, the window is bigger and centred on the hub's spot, kept on screen.
+            val shift = dp((ORBIT_FAN - ORBIT_HUB) / 2)
+            val x = (spot.first - shift).coerceIn(0, (metrics.widthPixels - dp(ORBIT_FAN)).coerceAtLeast(0))
+            val y = (spot.second - shift).coerceIn(0, (metrics.heightPixels - dp(ORBIT_FAN)).coerceAtLeast(0))
+            addWindow(root, Gravity.TOP or Gravity.START, x, y, false)
+        } else {
+            addWindow(root, Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
+                tapOrDrag(lp, KEY_ORBIT_X, KEY_ORBIT_Y) {
+                    handler.post {
+                        orbitFan = true
+                        render()
+                    }
+                }
+            })
+        }
+    }
+
+    /** A ring button flies out from the hub, one after another. [fromDx] and [fromDy] are in dp. */
+    private fun popOut(view: View, fromDx: Int, fromDy: Int, index: Int) {
+        if (!entranceOn) return
+        view.alpha = 0f
+        view.scaleX = 0.3f
+        view.scaleY = 0.3f
+        view.translationX = dpf(fromDx.toFloat())
+        view.translationY = dpf(fromDy.toFloat())
+        view.post {
+            view.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                .setStartDelay(60L + index * 35L)
+                .setDuration(280L)
+                .setInterpolator(OvershootInterpolator(1.1f))
+                .start()
+        }
     }
 
     // Core: two full-height panels, mode cards on the left and tools on the right ------------------
@@ -2544,12 +2916,26 @@ class GameOverlayService : Service() {
         private const val KEY_TRIGGER_X = "trigger_x"
         private const val KEY_TRIGGER_Y = "trigger_y"
         private const val HUD_LOCKED_ALPHA = 0.8f
+        private const val FRAME_ALPHA = 0.75f
         private const val KEY_SHIZUKU_ONLY = "overclock_shizuku_only"
         private const val KEY_HUD_X = "hud_x"
         private const val KEY_HUD_Y = "hud_y"
         private const val TAG_LEFT = "core_left"
         private const val TAG_RIGHT = "core_right"
         private const val TAG_TRIGGER = "trigger"
+        private const val TAG_FRAME = "neon_frame"
+        private const val KEY_FRAME_X = "frame_strip_x"
+        private const val KEY_FRAME_Y = "frame_strip_y"
+        private const val KEY_ORBIT_X = "orbit_x"
+        private const val KEY_ORBIT_Y = "orbit_y"
+        private const val FRAME_STRIP_W = 292
+        private const val FRAME_STRIP_H = 96
+        private const val FRAME_PULSE_EVERY_MS = 9_000L
+        private const val ORBIT_RING = 96
+        private const val RAIL_W = 38
+        private const val FLY_W = 196
+        private const val ORBIT_HUB = 72
+        private const val ORBIT_FAN = 264
         private const val TRIGGER_W = 20
         private const val TRIGGER_H = 88
 

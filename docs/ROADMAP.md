@@ -7,7 +7,7 @@
 - [ ] Device capability discovery and safe operation registry.
 - [ ] Profile transactions, rollback, and restore.
 - [ ] Verified monitoring sources.
-- [x] Four overlay layouts, foreground service and floating-window lifecycle.
+- [x] Seven overlay layouts, foreground service and floating-window lifecycle.
 - [x] Game booster session: background trim, Game Mode (Shizuku or root), optional DND, restore on exit.
 - [ ] Verify `cmd game` syntax on real devices and add per-game booster options.
 - [x] Overlay tools that really work: timer, stopwatch, counter, ping, flashlight, rotation lock, max brightness, mute.
@@ -21,4 +21,5 @@
 - [x] FPS and GPU readers harden (1.0.17): clock-independent frame check, column fallback, whole-screen update count as a fallback, GPU clock (MHz) when no load file exists, wildcard GPU paths.
 - [ ] More GPU sources from real Readout reports (GPU shows a dash until a phone's real files are known).
 - [ ] Root clock tuning for Overclock and Diablo, with probe, read-back, restore and thermal abort (not started).
-- [ ] Dual Energy Rail overlay and device testing.
+- [x] Neon Frame, Energy Rail and Orbit overlay layouts (written from a picture and a description, not yet tried on a phone).
+- [ ] Device testing of the three new layouts: position, touch pass-through of the Neon Frame, and the frame colour.
