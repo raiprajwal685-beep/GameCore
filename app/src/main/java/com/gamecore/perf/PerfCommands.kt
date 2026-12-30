@@ -13,6 +13,8 @@ object PerfCommands {
     const val CPU_GPU = "cpu_gpu"
     const val SF_LAYERS = "sf_layers"
     const val SF_LATENCY = "sf_latency"
+    /** Whole-screen update counter (one read-only SurfaceFlinger debug call); the FPS fallback. */
+    const val SF_FLIPS = "sf_flips"
     /** Fixed read-only report of what this phone exposes for GPU load and game frames. */
     const val DIAG = "diag"
 
@@ -26,11 +28,20 @@ object PerfCommands {
 
     fun validLayer(name: String): Boolean = layerPattern.matches(name) && !name.startsWith("-")
 
-    /** One shell script that prints /proc/stat plus every GPU load file that can be read. */
+    /**
+     * One shell script that prints /proc/stat plus every GPU load, clock and top-clock file that can
+     * be read. The paths may hold `*`, which the shell expands; a pattern with no match is skipped.
+     * Each file is cut at 200 bytes and followed by a blank line, so a file without a final newline
+     * cannot run into the next marker.
+     */
     private val cpuGpuScript: String by lazy {
-        val paths = PerfParsers.gpuNodes.joinToString(" ") { it.path }
+        fun reader(marker: String, patterns: List<String>) =
+            "for f in ${patterns.joinToString(" ")}; do if [ -r \"\$f\" ]; then " +
+                "echo \"@@$marker \$f\"; head -c 200 \"\$f\" 2>/dev/null; echo; fi; done; "
         "echo @@cpu; grep '^cpu' /proc/stat; " +
-            "for f in $paths; do if [ -r \"\$f\" ]; then echo \"@@gpu \$f\"; cat \"\$f\" 2>/dev/null; fi; done; " +
+            reader("gpu", PerfParsers.gpuNodes.map { it.path }) +
+            reader("gpuclk", PerfParsers.gpuClockFiles) +
+            reader("gpumax", PerfParsers.gpuMaxFiles) +
             "echo @@end"
     }
 
@@ -82,6 +93,11 @@ object PerfCommands {
             "echo '== frame data (first rows of --latency)'",
             "if [ -n \"\$PKG\" ]; then dumpsys SurfaceFlinger --list 2>&1 | grep -F \"\$PKG\" | head -4 | " +
                 "while IFS= read -r L; do echo \"-- \$L\"; dumpsys SurfaceFlinger --latency \"\$L\" 2>&1 | head -5; done; fi",
+            "echo '== screen update counter (service call SurfaceFlinger 1013, read twice 1 s apart)'",
+            "service call SurfaceFlinger 1013 2>&1 | head -2; sleep 1; service call SurfaceFlinger 1013 2>&1 | head -2",
+            "echo '== gpu clock and ceiling files'",
+            "for f in ${PerfParsers.gpuClockFiles.joinToString(" ")} ${PerfParsers.gpuMaxFiles.joinToString(" ")}; do " +
+                "if [ -r \"\$f\" ]; then echo \"\$f => \$(head -c 120 \"\$f\" 2>&1 | tr '\\n' ' ')\"; fi; done",
             "echo '== timestats (per-layer frame counters, if the phone has them on)'",
             "dumpsys SurfaceFlinger --timestats -dump 2>&1 | head -4",
             "if [ -n \"\$PKG\" ]; then dumpsys SurfaceFlinger --timestats -dump 2>&1 | grep -F -A4 \"\$PKG\" | head -14; fi",
@@ -93,6 +109,7 @@ object PerfCommands {
     fun argv(probeId: String, argument: String): List<String>? = when (probeId) {
         CPU_GPU -> listOf("sh", "-c", cpuGpuScript)
         SF_LAYERS -> listOf("dumpsys", "SurfaceFlinger", "--list")
+        SF_FLIPS -> listOf("service", "call", "SurfaceFlinger", "1013")
         SF_LATENCY -> if (validLayer(argument)) listOf("dumpsys", "SurfaceFlinger", "--latency", argument) else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) listOf("sh", "-c", diagScript(argument)) else null
         else -> null
@@ -102,6 +119,7 @@ object PerfCommands {
     fun rootLine(probeId: String, argument: String): String? = when (probeId) {
         CPU_GPU -> cpuGpuScript
         SF_LAYERS -> "dumpsys SurfaceFlinger --list"
+        SF_FLIPS -> "service call SurfaceFlinger 1013"
         SF_LATENCY -> if (validLayer(argument)) "dumpsys SurfaceFlinger --latency '$argument'" else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) diagScript(argument) else null
         else -> null

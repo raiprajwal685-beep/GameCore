@@ -353,7 +353,7 @@ private fun withPerf(status: Map<String, String>, reading: PerfReading?): Map<St
     if (reading == null) return status
     val out = LinkedHashMap(status)
     out["CPU"] = reading.cpuPercent?.let { "$it%" } ?: "—"
-    out["GPU"] = reading.gpuPercent?.let { "$it%" } ?: "—"
+    out["GPU"] = reading.gpuShown ?: "—"
     reading.cpuNote?.takeIf { reading.cpuPercent == null }?.let { out["CPU_NOTE"] = it }
     reading.gpuNote?.takeIf { reading.gpuPercent == null }?.let { out["GPU_NOTE"] = it }
     return out

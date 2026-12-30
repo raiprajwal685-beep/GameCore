@@ -855,12 +855,13 @@ class GameOverlayService : Service() {
     private fun perfHudFps(r: PerfReading): String {
         val fps = r.fps ?: return r.fpsNote ?: DASH
         val frame = r.frameMs
-        return if (frame != null) "${fps.roundToInt()}  \u00b7  ${oneDecimal(frame)} ms" else fps.roundToInt().toString()
+        val screen = if (r.fpsFromScreen) " screen" else ""
+        return if (frame != null) "${fps.roundToInt()}  \u00b7  ${oneDecimal(frame)} ms$screen" else fps.roundToInt().toString()
     }
 
     private fun perfHudLoad(r: PerfReading): String? {
-        if (r.cpuPercent == null && r.gpuPercent == null) return null
-        return "CPU ${pct(r.cpuPercent)}  \u00b7  GPU ${pct(r.gpuPercent)}"
+        if (r.cpuPercent == null && r.gpuShown == null) return null
+        return "CPU ${pct(r.cpuPercent)}  \u00b7  GPU ${r.gpuShown ?: DASH}"
     }
 
     private fun oneDecimal(value: Float): String = String.format(Locale.US, "%.1f", value)
@@ -874,12 +875,21 @@ class GameOverlayService : Service() {
         note.contains("Start a game", true) -> "no game"
         note.contains("Looking for", true) || note.contains("No game surface", true) -> "searching"
         note.contains("no frame data", true) -> "no frames"
+        note.contains("GPU clock", true) -> "MHz"
         note.contains("not exposed", true) || note.contains("does not let", true) -> "n/a"
         note.contains("Measuring", true) -> "measuring"
         else -> "error"
     }
 
     private fun frameMsText(): String = perf.frameMs?.let { oneDecimal(it) } ?: DASH
+
+    /** "FRAME 16.7 ms", or "SCREEN 16.7 ms" when it was counted from whole-screen updates. */
+    private fun frameLineText(): String =
+        (if (perf.fpsFromScreen) "SCREEN " else "FRAME ") + frameMsText() + " ms"
+
+    private fun gpuText(): String = perf.gpuShown ?: DASH
+
+    private fun gpuFraction(): Float? = perf.gpuBar
 
     /** 0..1 position of the FPS on a dial that tops out at the screen's refresh rate (60 if unknown). */
     private fun fpsFraction(): Float? = perf.fps?.let { (it / (perf.refreshHz ?: 60f)).coerceIn(0f, 1f) }
@@ -897,11 +907,11 @@ class GameOverlayService : Service() {
         lines.add(
             if (r.fps != null) {
                 val frame = r.frameMs
-                "FPS ${r.fps.roundToInt()}" + if (frame != null) {
+                "FPS ${r.fps.roundToInt()}" + (if (frame != null) {
                     ", frame ${oneDecimal(frame)} ms, worst ${oneDecimal(r.worstFrameMs ?: frame)} ms"
                 } else {
                     ""
-                }
+                }) + (if (r.fpsFromScreen) " (counted from whole-screen updates: this phone gives no frame data for the game itself)" else "")
             } else {
                 "FPS: " + (r.fpsNote ?: "not available")
             }
@@ -913,7 +923,14 @@ class GameOverlayService : Service() {
                 "CPU: " + (r.cpuNote ?: "not available")
             }
         )
-        lines.add(if (r.gpuPercent != null) "GPU ${r.gpuPercent}%" else "GPU: " + (r.gpuNote ?: "not available"))
+        lines.add(
+            when {
+                r.gpuPercent != null -> "GPU ${r.gpuPercent}%"
+                r.gpuMhz != null ->
+                    "GPU clock ${r.gpuMhz} MHz" + (r.gpuMaxMhz?.let { " of $it" } ?: "") + " (no load number on this phone)"
+                else -> "GPU: " + (r.gpuNote ?: "not available")
+            }
+        )
         if (r.via != null) {
             lines.add("Read through ${r.via}")
         } else {
@@ -2093,7 +2110,7 @@ class GameOverlayService : Service() {
         }
         cell("FPS", 1.1f, { fpsText() }, { perf.frameMs?.let { oneDecimal(it) + "ms" } ?: shortWhy(perf.fpsNote) })
         cell("CPU", 1f, { pct(perf.cpuPercent) }, { perf.busiestCorePercent?.let { "max $it%" } ?: shortWhy(perf.cpuNote) })
-        cell("GPU", 1f, { pct(perf.gpuPercent) }, { if (perf.gpuPercent == null) shortWhy(perf.gpuNote) else "" })
+        cell("GPU", 1f, { gpuText() }, { if (perf.gpuPercent == null) shortWhy(perf.gpuNote) else "" })
         return row
     }
 
@@ -2238,7 +2255,7 @@ class GameOverlayService : Service() {
         c.put(tv("FPS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 50, 14, 40, 16)
         c.put(modeChip(116, 26, 9.5f), 100, 0, 116, 26)
         val frameLine = tv("", 10f, Pal.MUTED, false, 0f, Gravity.END or Gravity.CENTER_VERTICAL)
-        live { frameLine.text = if (perf.frameMs != null) "FRAME ${frameMsText()} ms" else shortWhy(perf.fpsNote).uppercase() }
+        live { frameLine.text = if (perf.frameMs != null) frameLineText() else shortWhy(perf.fpsNote).uppercase() }
         c.put(frameLine, 100, 28, 116, 14)
 
         listOf("CPU", "GPU", "RAM").forEachIndexed { index, name ->
@@ -2253,8 +2270,8 @@ class GameOverlayService : Service() {
                     value.text = pct(perf.cpuPercent)
                 }
                 "GPU" -> live {
-                    bar.fraction = fraction(perf.gpuPercent)
-                    value.text = pct(perf.gpuPercent)
+                    bar.fraction = gpuFraction()
+                    value.text = gpuText()
                 }
                 else -> live {
                     bar.fraction = snap.ramUsedFraction
@@ -2376,7 +2393,7 @@ class GameOverlayService : Service() {
         dock.put(fps, 214, 48, 212, 52)
         fps.setOnClickListener { explainPerf() }
         val frameLine = tv("", 11f, Pal.MUTED, false, 0.05f, Gravity.CENTER)
-        live { frameLine.text = if (perf.frameMs != null) "FRAME ${frameMsText()} ms" else shortWhy(perf.fpsNote).uppercase() }
+        live { frameLine.text = if (perf.frameMs != null) frameLineText() else shortWhy(perf.fpsNote).uppercase() }
         dock.put(frameLine, 214, 102, 212, 16)
 
         val cpuRing = RingGauge(this, "CPU")
@@ -2388,8 +2405,8 @@ class GameOverlayService : Service() {
         dock.put(cpuRing, 18, 48, 64, 64)
         val gpuRing = RingGauge(this, "GPU")
         live {
-            gpuRing.fraction = fraction(perf.gpuPercent)
-            gpuRing.valueText = pct(perf.gpuPercent)
+            gpuRing.fraction = gpuFraction()
+            gpuRing.valueText = gpuText()
         }
         gpuRing.setOnClickListener { explainPerf() }
         dock.put(gpuRing, 90, 48, 64, 64)
@@ -2456,7 +2473,7 @@ class GameOverlayService : Service() {
         bar.put(inner, 0, 0, 700, 128)
 
         bar.put(
-            statsRow(listOf<Pair<String, () -> String>>("CPU" to { pct(perf.cpuPercent) }, "GPU" to { pct(perf.gpuPercent) }, "RAM" to { gb(snap.ramUsedGb) })),
+            statsRow(listOf<Pair<String, () -> String>>("CPU" to { pct(perf.cpuPercent) }, "GPU" to { gpuText() }, "RAM" to { gb(snap.ramUsedGb) })),
             24, 8, 200, 20
         )
         bar.put(

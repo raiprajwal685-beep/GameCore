@@ -19,6 +19,11 @@ data class PerfReading(
     val cpuPercent: Int? = null,
     val busiestCorePercent: Int? = null,
     val gpuPercent: Int? = null,
+    /** GPU clock in MHz and the highest clock it can reach, when the phone exposes them. */
+    val gpuMhz: Int? = null,
+    val gpuMaxMhz: Int? = null,
+    /** True when FPS was counted from whole-screen updates because per-game frame data was missing. */
+    val fpsFromScreen: Boolean = false,
     /** "Shizuku" or "root"; null when no privileged path was used. */
     val via: String? = null,
     val fpsNote: String? = null,
@@ -26,7 +31,24 @@ data class PerfReading(
     val gpuNote: String? = null,
     val takenAtMs: Long = 0L
 ) {
-    val hasAnyNumber: Boolean get() = fps != null || cpuPercent != null || gpuPercent != null
+    val hasAnyNumber: Boolean get() = fps != null || cpuPercent != null || gpuPercent != null || gpuMhz != null
+
+    /**
+     * What to print for the GPU: a load like "47%", or, only when the phone has no load file, its
+     * clock like "612M" (MHz). The two are never mixed up: a clock is not a load, and the tap
+     * explanation says which one is shown.
+     */
+    val gpuShown: String? get() = gpuPercent?.let { "$it%" } ?: gpuMhz?.let { "${it}M" }
+
+    /** 0..1 for a gauge: the load, or the clock as a share of the highest clock. */
+    val gpuBar: Float?
+        get() {
+            val load = gpuPercent
+            if (load != null) return load / 100f
+            val now = gpuMhz
+            val top = gpuMaxMhz
+            return if (now != null && top != null && top > 0) (now.toFloat() / top).coerceIn(0f, 1f) else null
+        }
 }
 
 /** Frame numbers taken from SurfaceFlinger's per-layer present timestamps. */
@@ -35,8 +57,15 @@ data class FrameStats(
     val avgFrameMs: Float,
     val worstFrameMs: Float,
     val frames: Int,
-    val refreshHz: Float?
+    val refreshHz: Float?,
+    /** Newest frame time in SurfaceFlinger's clock; a later sample is compared with it to see motion. */
+    val newestNs: Long = 0L,
+    /** Counted from whole-screen updates, not from the game's own surface. */
+    val screenWide: Boolean = false
 )
+
+/** A GPU reading. Load is a percentage; the clock is only used when the phone has no load file. */
+data class GpuReading(val percent: Int?, val mhz: Int?, val maxMhz: Int?)
 
 data class CpuTimes(val total: Long, val idle: Long)
 
@@ -63,8 +92,41 @@ object PerfParsers {
         GpuNode("/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load", GpuKind.PERCENT),
         GpuNode("/sys/class/kgsl/kgsl-3d0/gpubusy", GpuKind.BUSY_OVER_TOTAL),
         GpuNode("/sys/class/misc/mali0/device/utilization", GpuKind.PERCENT),
+        GpuNode("/sys/class/misc/mali0/device/utilisation", GpuKind.PERCENT),
+        GpuNode("/sys/devices/platform/*mali*/utilization", GpuKind.PERCENT),
+        GpuNode("/sys/devices/platform/*mali*/utilisation", GpuKind.PERCENT),
+        GpuNode("/sys/devices/platform/soc/*mali*/utilization", GpuKind.PERCENT),
         GpuNode("/sys/kernel/gpu/gpu_busy", GpuKind.PERCENT),
-        GpuNode("/sys/kernel/ged/hal/gpu_utilization", GpuKind.PERCENT)
+        GpuNode("/sys/kernel/ged/hal/gpu_utilization", GpuKind.PERCENT),
+        GpuNode("/sys/module/ged/parameters/gpu_loading", GpuKind.PERCENT),
+        GpuNode("/sys/class/devfreq/*gpu*/load", GpuKind.PERCENT),
+        GpuNode("/sys/class/devfreq/*mali*/load", GpuKind.PERCENT),
+        GpuNode("/sys/class/devfreq/*kgsl*/gpu_load", GpuKind.PERCENT)
+    )
+
+    /** Where a phone may publish the current GPU clock (the unit differs, see [toMhz]). */
+    val gpuClockFiles: List<String> = listOf(
+        "/sys/class/kgsl/kgsl-3d0/gpuclk",
+        "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
+        "/sys/kernel/gpu/gpu_clock",
+        "/sys/kernel/ged/hal/current_freqency",
+        "/sys/class/misc/mali0/device/clock",
+        "/sys/devices/platform/*mali*/clock",
+        "/sys/class/devfreq/*gpu*/cur_freq",
+        "/sys/class/devfreq/*mali*/cur_freq",
+        "/sys/class/devfreq/*kgsl*/cur_freq"
+    )
+
+    /** Where a phone may publish the highest GPU clock; the largest value found is used. */
+    val gpuMaxFiles: List<String> = listOf(
+        "/sys/class/kgsl/kgsl-3d0/max_gpuclk",
+        "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq",
+        "/sys/kernel/gpu/gpu_max_clock",
+        "/sys/class/devfreq/*gpu*/max_freq",
+        "/sys/class/devfreq/*gpu*/available_frequencies",
+        "/sys/class/devfreq/*mali*/max_freq",
+        "/sys/class/devfreq/*mali*/available_frequencies",
+        "/sys/class/devfreq/*kgsl*/max_freq"
     )
 
     // Game surface -------------------------------------------------------------------------------
@@ -117,14 +179,14 @@ object PerfParsers {
         val period = lines.first().takeIf { it.all(Char::isDigit) }?.toLongOrNull()
         val refreshHz = if (period != null && period in 1_000_000L..100_000_000L) 1e9f / period else null
 
-        val times = ArrayList<Long>()
-        for (line in lines.drop(1)) {
-            val parts = line.split(Regex("\\s+"))
-            if (parts.size < 3) continue
-            val present = parts[1].toLongOrNull() ?: continue
-            if (present <= 0L || present == Long.MAX_VALUE) continue
-            times.add(present)
-        }
+        val rows = lines.drop(1).map { it.split(Regex("\\s+")) }.filter { it.size >= 3 }
+        fun column(index: Int): List<Long> = rows
+            .mapNotNull { it[index].toLongOrNull() }
+            .filter { it > 0L && it != Long.MAX_VALUE }
+        // "Actual present" is the right column. Some builds leave it empty for their frames; the
+        // frame-ready and desired-present columns then still tick once per frame.
+        val candidates = listOf(column(1), column(2), column(0))
+        val times = ArrayList(candidates.firstOrNull { it.size >= 2 } ?: candidates.firstOrNull { it.size == 1 } ?: emptyList())
         if (times.size < 2) {
             return if (times.size == 1) staleOrNull(times[0], nowNs, refreshHz) else null
         }
@@ -140,7 +202,7 @@ object PerfParsers {
         if (nowNs != null) {
             val age = nowNs - newest
             // A clock that is off by more than this is not the same clock; do not guess then.
-            if (age in (STALE_AFTER_NS + 1)..MAX_STALE_NS) return stoppedStats(refreshHz)
+            if (age in (STALE_AFTER_NS + 1)..MAX_STALE_NS) return stoppedStats(refreshHz, newest)
             if (age > MAX_STALE_NS) return null
         }
 
@@ -152,17 +214,32 @@ object PerfParsers {
             avgFrameMs = span / frames / 1e6f,
             worstFrameMs = worst / 1e6f,
             frames = window.size,
-            refreshHz = refreshHz
+            refreshHz = refreshHz,
+            newestNs = newest
         )
     }
 
     private fun staleOrNull(newest: Long, nowNs: Long?, refreshHz: Float?): FrameStats? {
         if (nowNs == null) return null
         val age = nowNs - newest
-        return if (age in (STALE_AFTER_NS + 1)..MAX_STALE_NS) stoppedStats(refreshHz) else null
+        return if (age in (STALE_AFTER_NS + 1)..MAX_STALE_NS) stoppedStats(refreshHz, newest) else null
     }
 
-    private fun stoppedStats(refreshHz: Float?) = FrameStats(0f, 0f, 0f, 0, refreshHz)
+    private fun stoppedStats(refreshHz: Float?, newestNs: Long) = FrameStats(0f, 0f, 0f, 0, refreshHz, newestNs)
+
+    /** The same stats, read as "no new frame since the last look": the game is paused or stuck. */
+    fun asStopped(stats: FrameStats) = stoppedStats(stats.refreshHz, stats.newestNs)
+
+    /**
+     * Whole-screen update counter from `service call SurfaceFlinger 1013`, which prints something
+     * like "Result: Parcel(00000000 0000a2bd   '........')": a status word, then the count.
+     * Null when the call failed or the text is not that.
+     */
+    fun parseFlipCount(text: String): Long? {
+        val match = Regex("Parcel\\(\\s*([0-9a-fA-F]{8})\\s+([0-9a-fA-F]{8})").find(text) ?: return null
+        if (match.groupValues[1].toLongOrNull(16) != 0L) return null
+        return match.groupValues[2].toLongOrNull(16)
+    }
 
     // CPU load -------------------------------------------------------------------------------------
 
@@ -205,39 +282,102 @@ object PerfParsers {
         return min(100, max(0, ((total - idle) * 100.0 / total).roundToInt()))
     }
 
-    // GPU load -------------------------------------------------------------------------------------
+    // GPU load and clock ---------------------------------------------------------------------------
 
-    /**
-     * Reads the output of the GPU part of the probe script: sections that start with a line
-     * "@@gpu <path>" followed by the file's content. The first node holding a valid value wins.
-     * Returns null when the phone exposes no readable GPU load file.
-     */
-    fun parseGpuBusyPercent(output: String): Int? {
-        val sections = LinkedHashMap<String, StringBuilder>()
-        var current: StringBuilder? = null
+    private class Section(val tag: String, val path: String, val body: String)
+
+    /** Splits probe output into "@@gpu <path>", "@@gpuclk <path>" and "@@gpumax <path>" sections. */
+    private fun gpuSections(output: String): List<Section> {
+        val result = ArrayList<Section>()
+        var tag: String? = null
+        var path = ""
+        var body = StringBuilder()
+        fun close() {
+            val t = tag
+            if (t != null) result.add(Section(t, path, body.toString()))
+            tag = null
+            body = StringBuilder()
+        }
         for (line in output.lineSequence()) {
-            if (line.startsWith("@@gpu ")) {
-                current = StringBuilder()
-                sections[line.removePrefix("@@gpu ").trim()] = current
-            } else if (line.startsWith("@@")) {
-                current = null
-            } else {
-                current?.append(line)?.append('\n')
+            if (line.startsWith("@@")) {
+                close()
+                val head = line.substringBefore(' ')
+                if (head == "@@gpu" || head == "@@gpuclk" || head == "@@gpumax") {
+                    tag = head
+                    path = line.substringAfter(' ', "").trim()
+                }
+            } else if (tag != null) {
+                body.append(line).append('\n')
             }
         }
-        for (node in gpuNodes) {
-            val body = sections[node.path]?.toString() ?: continue
-            val value = when (node.kind) {
-                GpuKind.PERCENT -> parsePercent(body)
-                GpuKind.BUSY_OVER_TOTAL -> parseBusyOverTotal(body)
+        close()
+        return result
+    }
+
+    /**
+     * Reads the GPU part of the probe script. The first load file (in script order) holding a valid
+     * value wins. Returns null when the phone exposes no readable GPU load file.
+     */
+    fun parseGpuBusyPercent(output: String): Int? {
+        for (section in gpuSections(output)) {
+            if (section.tag != "@@gpu" || !matchesAny(section.path, gpuNodes.map { it.path })) continue
+            val value = when (kindOf(section.path)) {
+                GpuKind.PERCENT -> parsePercent(section.body)
+                GpuKind.BUSY_OVER_TOTAL -> parseBusyOverTotal(section.body)
             }
             if (value != null) return value
         }
         return null
     }
 
+    /** The GPU load if any file has one, plus the GPU clock and its ceiling if the phone shows them. */
+    fun parseGpu(output: String): GpuReading {
+        val sections = gpuSections(output)
+        val clock = sections.firstNotNullOfOrNull { s ->
+            if (s.tag == "@@gpuclk" && matchesAny(s.path, gpuClockFiles)) firstClockMhz(s.body) else null
+        }
+        val top = sections
+            .filter { it.tag == "@@gpumax" && matchesAny(it.path, gpuMaxFiles) }
+            .mapNotNull { maxClockMhz(it.body) }
+            .maxOrNull()
+        return GpuReading(parseGpuBusyPercent(output), clock, if (clock != null && top != null && top >= clock) top else null)
+    }
+
+    /** A path from the script counts only if it matches one of the known patterns ("*" is any folder name). */
+    private fun matchesAny(path: String, patterns: List<String>): Boolean = patterns.any { pattern ->
+        Regex(pattern.split("*").joinToString("[^/]*") { Regex.escape(it) }).matches(path)
+    }
+
+    private fun kindOf(path: String): GpuKind =
+        if (path.substringAfterLast('/') == "gpubusy") GpuKind.BUSY_OVER_TOTAL else GpuKind.PERCENT
+
+    /**
+     * Clock files differ in unit: Hz (800000000), kHz (800000) or MHz (800). Anything that does not
+     * land between 50 and 3500 MHz is not a GPU clock and is ignored.
+     */
+    fun toMhz(raw: Long): Int? {
+        val mhz = when {
+            raw >= 10_000_000L -> raw / 1_000_000L
+            raw >= 10_000L -> raw / 1_000L
+            else -> raw
+        }
+        return if (mhz in 50L..3500L) mhz.toInt() else null
+    }
+
+    private fun numbers(body: String): List<Long> =
+        Regex("\\d+").findAll(body.take(400)).mapNotNull { it.value.toLongOrNull() }.toList()
+
+    private fun firstClockMhz(body: String): Int? {
+        val firstLine = body.lineSequence().firstOrNull { it.isNotBlank() } ?: return null
+        return numbers(firstLine).firstNotNullOfOrNull { toMhz(it) }
+    }
+
+    private fun maxClockMhz(body: String): Int? = numbers(body).mapNotNull { toMhz(it) }.maxOrNull()
+
     private fun parsePercent(body: String): Int? {
-        val match = Regex("^\\s*(\\d{1,3})(?:\\.\\d+)?\\s*%?\\s*(?:\\s|$)").find(body) ?: return null
+        val line = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+        // A plain number, or "name: number" / "name=number". Anything fancier is not guessed at.
+        val match = Regex("^(?:[A-Za-z_][A-Za-z0-9_ ]*[:=]\\s*)?(\\d{1,3})(?:\\.\\d+)?\\s*%?(?:\\s|$)").find(line) ?: return null
         val value = match.groupValues[1].toIntOrNull() ?: return null
         return if (value in 0..100) value else null
     }
@@ -261,7 +401,7 @@ object PerfParsers {
         for (line in output.lineSequence()) {
             when {
                 line.startsWith("@@cpu") -> target = cpu
-                line.startsWith("@@gpu ") -> { target = gpu; gpu.append(line).append('\n') }
+                line.startsWith("@@gpu") -> { target = gpu; gpu.append(line).append('\n') }
                 line.startsWith("@@end") -> target = null
                 else -> target?.append(line)?.append('\n')
             }

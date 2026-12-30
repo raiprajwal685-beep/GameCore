@@ -60,7 +60,8 @@ class PerfSampler {
         out.appendLine("game: ${packageName ?: "none attached"}")
         if (last != null) {
             out.appendLine(
-                "last reading: fps=${last.fps} frameMs=${last.frameMs} cpu=${last.cpuPercent} gpu=${last.gpuPercent}"
+                "last reading: fps=${last.fps} (screen-wide: ${last.fpsFromScreen}) frameMs=${last.frameMs} " +
+                    "cpu=${last.cpuPercent} gpuLoad=${last.gpuPercent} gpuMhz=${last.gpuMhz}/${last.gpuMaxMhz}"
             )
             out.appendLine("reasons: fps='${last.fpsNote}' cpu='${last.cpuNote}' gpu='${last.gpuNote}'")
         }

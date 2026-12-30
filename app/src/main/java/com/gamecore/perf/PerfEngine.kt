@@ -19,6 +19,23 @@ class PerfEngine(
     private var lastPickMs = 0L
     private var idleSamples = 0
 
+    /** Newest frame time seen per layer, to tell "no new frame since the last look" without any clock. */
+    private val lastNewest = HashMap<String, Long>()
+
+    /**
+     * Whether SurfaceFlinger's clock is the app's clock. Learned the first time a frame is seen
+     * that is only a moment old; until then the age of a frame is not trusted, because a phone with
+     * a different clock would make every game look dead.
+     */
+    private var clockAgrees = false
+
+    /** Per-game frame data did not work for this game, so whole-screen updates are counted instead. */
+    private var useScreen = false
+    private var emptyPicks = 0
+    private var lastPickNote: String? = null
+    private var lastFlipCount: Long? = null
+    private var lastFlipAtMs = 0L
+
     /** Forget the CPU baseline and the chosen game surface. */
     fun reset() {
         previousCpu = null
@@ -27,6 +44,17 @@ class PerfEngine(
         layer = null
         lastPickMs = 0L
         idleSamples = 0
+        forgetFrames()
+    }
+
+    private fun forgetFrames() {
+        lastNewest.clear()
+        clockAgrees = false
+        useScreen = false
+        emptyPicks = 0
+        lastPickNote = null
+        lastFlipCount = null
+        lastFlipAtMs = 0L
     }
 
     /** packageName is the running game, or null when none is (CPU and GPU are still read). */
@@ -34,6 +62,8 @@ class PerfEngine(
         var cpu: Int? = null
         var busiest: Int? = null
         var gpu: Int? = null
+        var gpuMhz: Int? = null
+        var gpuMaxMhz: Int? = null
         var cpuNote: String? = null
         var gpuNote: String? = null
 
@@ -61,8 +91,14 @@ class PerfEngine(
                 previousCpu = now
                 previousCpuAtMs = clockMs
             }
-            gpu = PerfParsers.parseGpuBusyPercent(gpuText)
-            if (gpu == null) gpuNote = "GPU load is not exposed on this phone"
+            val reading = PerfParsers.parseGpu(gpuText)
+            gpu = reading.percent
+            gpuMhz = reading.mhz
+            gpuMaxMhz = reading.maxMhz
+            if (gpu == null) {
+                gpuNote = if (gpuMhz != null) "This phone has no GPU load file, so the GPU clock is shown"
+                else "GPU load is not exposed on this phone"
+            }
         }
 
         var stats: FrameStats? = null
@@ -87,6 +123,9 @@ class PerfEngine(
             cpuPercent = cpu,
             busiestCorePercent = busiest,
             gpuPercent = gpu,
+            gpuMhz = gpuMhz,
+            gpuMaxMhz = gpuMaxMhz,
+            fpsFromScreen = frames?.screenWide == true,
             via = via,
             fpsNote = if (frames != null) null else fpsNote,
             cpuNote = cpuNote,
@@ -100,6 +139,8 @@ class PerfEngine(
             gamePackage = packageName
             layer = null
             idleSamples = 0
+            lastPickMs = 0L
+            forgetFrames()
         }
         val known = layer
         if (known != null) {
@@ -117,22 +158,51 @@ class PerfEngine(
                 idleSamples = 0
             }
         }
-        // Not more often than every few seconds, so a game with no readable surface is not hammered.
+        // Looking for the game surface is not done more often than every few seconds, so a game
+        // with no readable surface is not hammered.
         val now = milliClock()
-        if (now - lastPickMs < REPICK_MS && lastPickMs != 0L) {
-            return null to "Looking for the game surface"
+        val pickDue = lastPickMs == 0L || now - lastPickMs >= REPICK_MS
+        if (pickDue) {
+            lastPickMs = now
+            val picked = pickLayer(packageName)
+            if (picked != null) {
+                useScreen = false
+                emptyPicks = 0
+                return picked
+            }
         }
-        lastPickMs = now
+        if (useScreen) {
+            val screen = measureScreen()
+            return screen to (if (screen == null) "Measuring, one more moment" else null)
+        }
+        return null to (lastPickNote ?: "Looking for the game surface")
+    }
+
+    /** The game's own frames, from the best of its surfaces; null (with [lastPickNote]) when none works. */
+    private fun pickLayer(packageName: String): Pair<FrameStats?, String?>? {
         val listing = runProbe(PerfCommands.SF_LAYERS, "")
-        if (!listing.ok) return null to reasonFor(listing.text)
+        if (!listing.ok) {
+            lastPickNote = reasonFor(listing.text)
+            return null
+        }
         val candidates = PerfParsers.pickGameLayers(listing.text, packageName)
-        if (candidates.isEmpty()) return null to "No game surface found yet"
+        if (candidates.isEmpty()) {
+            lastPickNote = "No game surface found yet"
+            // The game is in front but never shows up by name on this phone: count screen updates.
+            emptyPicks++
+            if (emptyPicks >= EMPTY_PICKS_BEFORE_SCREEN) useScreen = true
+            return null
+        }
         var best: Pair<String, FrameStats>? = null
         for (candidate in candidates) {
             val stats = measure(candidate) ?: continue
             if (best == null || stats.fps > best.second.fps) best = candidate to stats
         }
-        if (best == null) return null to "This phone gives no frame data for the game"
+        if (best == null) {
+            lastPickNote = "This phone gives no frame data for the game"
+            useScreen = true
+            return null
+        }
         layer = best.first
         return best.second to null
     }
@@ -141,10 +211,53 @@ class PerfEngine(
         for (variant in PerfParsers.layerNameVariants(layerName)) {
             val reply = runProbe(PerfCommands.SF_LATENCY, variant)
             if (!reply.ok) continue
-            val stats = PerfParsers.parseFrameStats(reply.text, nanoClock())
-            if (stats != null) return stats
+            val stats = interpret(layerName, reply.text) ?: continue
+            return stats
         }
         return null
+    }
+
+    /**
+     * Frame numbers from one `--latency` reply, without trusting that the two clocks agree. The age
+     * of the newest frame is only used once a fresh frame has proved the clocks match; before that
+     * (and on phones where they never match) a game counts as stopped when its newest frame has not
+     * moved since the last look.
+     */
+    private fun interpret(layerName: String, text: String): FrameStats? {
+        val raw = PerfParsers.parseFrameStats(text, null) ?: return null
+        val age = nanoClock() - raw.newestNs
+        if (age in -FRESH_NS..FRESH_NS) clockAgrees = true
+        val checked = if (clockAgrees) {
+            PerfParsers.parseFrameStats(text, nanoClock()) ?: return null
+        } else {
+            raw
+        }
+        val previous = lastNewest.put(layerName, checked.newestNs)
+        return if (previous != null && previous == checked.newestNs && checked.fps > 0f) {
+            PerfParsers.asStopped(checked)
+        } else {
+            checked
+        }
+    }
+
+    /** FPS from how often the whole screen was updated since the last sample. */
+    private fun measureScreen(): FrameStats? {
+        val reply = runProbe(PerfCommands.SF_FLIPS, "")
+        if (!reply.ok) return null
+        val count = PerfParsers.parseFlipCount(reply.text) ?: return null
+        val now = milliClock()
+        val before = lastFlipCount
+        val beforeAt = lastFlipAtMs
+        lastFlipCount = count
+        lastFlipAtMs = now
+        if (before == null) return null
+        val elapsed = now - beforeAt
+        val flips = count - before
+        // A baseline from long ago (the per-game path was in use meanwhile) would average minutes.
+        if (elapsed < MIN_FLIP_WINDOW_MS || elapsed > MAX_FLIP_WINDOW_MS || flips < 0L) return null
+        val fps = (flips * 1000f / elapsed).coerceAtMost(MAX_SCREEN_FPS)
+        val frameMs = if (fps > 0f) 1000f / fps else 0f
+        return FrameStats(fps, frameMs, frameMs, flips.toInt(), null, 0L, screenWide = true)
     }
 
     private fun reasonFor(text: String): String = when {
@@ -158,5 +271,10 @@ class PerfEngine(
         const val REPICK_MS = 8_000L
         const val IDLE_BEFORE_REPICK = 3
         const val CPU_BASELINE_MAX_MS = 6_000L
+        const val EMPTY_PICKS_BEFORE_SCREEN = 2
+        const val FRESH_NS = 3_000_000_000L
+        const val MIN_FLIP_WINDOW_MS = 300L
+        const val MAX_FLIP_WINDOW_MS = 6_000L
+        const val MAX_SCREEN_FPS = 240f
     }
 }
