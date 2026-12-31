@@ -112,8 +112,11 @@ fun GameCoreDashboard(
     onPickDashboardAudio: () -> Unit = {},
     onClearDashboardAudio: () -> Unit = {},
     onToggleDashboardAudio: () -> Unit = {},
+    onToggleDashboardRepeat: () -> Unit = {},
     dashboardAudioEnabled: Boolean = true,
-    dashboardAudioName: String? = null
+    dashboardRepeatOne: Boolean = false,
+    dashboardAudioCount: Int = 0,
+    dashboardAudioNames: List<String> = emptyList()
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
     val hasGame = games.getOrNull(selectedGame) != null || activeGame != null
@@ -409,22 +412,40 @@ fun GameCoreDashboard(
                     SettingsAction("LIBRARY", "Installed apps and game classification", scale.value) { settingsPanelOpen = false; onLibrary() }
                     Text("DASHBOARD AUDIO", color = GcMuted, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.4 * scale.value).sp)
                     Text(
-                        dashboardAudioName ?: "No custom audio selected",
-                        color = GcText, fontSize = (10 * scale.value).sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        if (dashboardAudioCount == 0) "No tracks in playlist" else "$dashboardAudioCount tracks in playlist",
+                        color = GcText, fontSize = (10 * scale.value).sp
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(u(6))) {
-                        PanelButton(if (dashboardAudioName == null) "CHOOSE" else "CHANGE", true, true, scale.value) {
+                        PanelButton("ADD TRACKS", true, true, scale.value) {
                             settingsPanelOpen = false
                             onPickDashboardAudio()
                         }
-                        if (dashboardAudioName != null) {
+                        if (dashboardAudioCount > 0) {
                             PanelButton(if (dashboardAudioEnabled) "PAUSE" else "PLAY", true, false, scale.value, onToggleDashboardAudio)
-                            PanelButton("REMOVE", true, false, scale.value, onClearDashboardAudio)
+                            PanelButton("CLEAR", true, false, scale.value, onClearDashboardAudio)
                         }
                     }
+                    if (dashboardAudioCount > 0) {
+                        Text(
+                            if (dashboardRepeatOne) "REPEAT ONE · Current track loops"
+                            else "REPEAT ALL · Playlist cycles continuously",
+                            color = GcBright, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold
+                        )
+                        PanelButton(if (dashboardRepeatOne) "REPEAT: ONE" else "REPEAT: ALL", true, false, scale.value, onToggleDashboardRepeat)
+                        dashboardAudioNames.take(4).forEachIndexed { index, name ->
+                            Text(
+                                "\${if (index == 0) "♫" else "·"} $name",
+                                color = if (index == 0) GcBright else GcMuted,
+                                fontSize = (9 * scale.value).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (dashboardAudioCount > 4) Text("+ \${dashboardAudioCount - 4} more tracks", color = GcMuted, fontSize = (8 * scale.value).sp)
+                    }
                     Text(
-                        if (dashboardAudioName == null) "Choose a local audio file for dashboard playback."
-                        else if (dashboardAudioEnabled) "Looping while the dashboard is open."
+                        if (dashboardAudioCount == 0) "Select multiple audio files from your phone."
+                        else if (dashboardAudioEnabled) "Playing while the dashboard is visible."
                         else "Playback paused. Tap PLAY to resume.",
                         color = GcMuted.copy(alpha = .8f), fontSize = (9 * scale.value).sp
                     )
