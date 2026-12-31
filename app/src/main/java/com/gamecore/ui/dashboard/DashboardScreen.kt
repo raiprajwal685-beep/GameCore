@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,7 +109,13 @@ fun DashboardScreen() {
     val audioPrefs = remember { context.getSharedPreferences("gamecore_dashboard_audio", Context.MODE_PRIVATE) }
     var dashboardAudioUri by remember { mutableStateOf(audioPrefs.getString("uri", null)) }
     val dashboardAudioName = remember(dashboardAudioUri) {
-        dashboardAudioUri?.let { Uri.parse(it).lastPathSegment?.substringAfterLast(':') ?: "Custom audio" }
+        dashboardAudioUri?.let { raw ->
+            runCatching {
+                context.contentResolver.query(Uri.parse(raw), arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull() ?: "Custom audio"
+        }
     }
     val pickDashboardAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -127,9 +134,9 @@ fun DashboardScreen() {
                 MediaPlayer().apply {
                     setDataSource(context, Uri.parse(dashboardAudioUri))
                     isLooping = true
-                    setOnErrorListener { mp, _, _ -> mp.release(); true }
-                    prepare()
-                    start()
+                    setOnPreparedListener { mp -> runCatching { mp.start() } }
+                    setOnErrorListener { _, _, _ -> true }
+                    prepareAsync()
                 }
             }.getOrNull()
         }
