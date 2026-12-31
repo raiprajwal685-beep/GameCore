@@ -1306,6 +1306,18 @@ internal class NeonFrameView(context: Context) : View(context) {
         stroke(canvas, lowerRail, 9f, Color.argb(22, 0, 195, 255))
         stroke(canvas, lowerRail, 2.6f, Color.argb(175, 0, 205, 255))
 
+        // Inner cyan tool rails: short stepped lines to either side of the FPS dome.
+        sideDetail.reset()
+        sideDetail.moveTo(l + w * 0.285f, h * 0.925f)
+        sideDetail.lineTo(l + w * 0.315f, h * 0.925f)
+        sideDetail.lineTo(l + w * 0.335f, h * 0.905f)
+        sideDetail.lineTo(l + w * 0.405f, h * 0.905f)
+        sideDetail.moveTo(r - w * 0.285f, h * 0.925f)
+        sideDetail.lineTo(r - w * 0.315f, h * 0.925f)
+        sideDetail.lineTo(r - w * 0.335f, h * 0.905f)
+        sideDetail.lineTo(r - w * 0.405f, h * 0.905f)
+        stroke(canvas, sideDetail, 2.1f, Color.argb(180, 0, 205, 255))
+
         // Small cyan side plates and short broken circuit marks.
         sideDetail.reset()
         sideDetail.moveTo(l + w * 0.075f, h * 0.59f)
@@ -1321,17 +1333,17 @@ internal class NeonFrameView(context: Context) : View(context) {
         stroke(canvas, sideDetail, 2f, Color.argb(170, 0, 190, 255))
 
         // GPU left, CPU right. Their compact readouts sit in the upper side shoulders.
-        drawSideGauge(canvas, l + w * 0.135f, h * 0.32f, gpu, "GPU", gpuText, false)
-        drawSideGauge(canvas, r - w * 0.135f, h * 0.32f, cpu, "CPU", cpuText, true)
+        drawSideGauge(canvas, l + w * 0.145f, h * 0.335f, gpu, "GPU", gpuText, false)
+        drawSideGauge(canvas, r - w * 0.145f, h * 0.335f, cpu, "CPU", cpuText, true)
 
         // FPS is centred in the lower purple dome.
         val cx = l + w * 0.5f
         text.textAlign = Paint.Align.CENTER
         text.letterSpacing = 0f
         text.color = Color.WHITE
-        text.textSize = 21f * density
+        text.textSize = 18f * density
         canvas.drawText(fpsText, cx, h * 0.965f, text)
-        text.textSize = 8f * density
+        text.textSize = 7f * density
         text.letterSpacing = 0.18f
         text.color = Color.rgb(100, 220, 255)
         canvas.drawText("FPS", cx, h * 0.988f, text)
@@ -1349,15 +1361,15 @@ internal class NeonFrameView(context: Context) : View(context) {
     ) {
         text.textAlign = if (right) Paint.Align.RIGHT else Paint.Align.LEFT
         text.letterSpacing = 0.12f
-        text.textSize = 9f * density
+        text.textSize = 8f * density
         text.color = Color.rgb(125, 225, 255)
         canvas.drawText(label, x, y, text)
         text.letterSpacing = 0f
-        text.textSize = 12f * density
+        text.textSize = 10f * density
         text.color = Color.WHITE
         canvas.drawText(value, x, y + 15f * density, text)
 
-        val barW = 42f * density
+        val barW = 34f * density
         val barH = 3f * density
         val left = if (right) x - barW else x
         val top = y + 23f * density

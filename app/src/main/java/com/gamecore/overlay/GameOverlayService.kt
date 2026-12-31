@@ -1982,27 +1982,64 @@ class GameOverlayService : Service() {
         addWindow(frameStrip(), Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
             tapOrDrag(lp, KEY_FRAME_X, KEY_FRAME_Y, null)
         })
+
+        // Three compact tools on each lower cyan rail, leaving the FPS dome clear.
+        val groupWidth = dp(96)
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        addWindow(frameToolGroup(classicTools.take(3)), Gravity.TOP or Gravity.START,
+            (screenW * 0.285f).roundToInt(), (screenH * 0.905f).roundToInt(), false)
+        addWindow(frameToolGroup(classicTools.drop(3)), Gravity.TOP or Gravity.START,
+            (screenW * 0.715f).roundToInt() - groupWidth, (screenH * 0.905f).roundToInt(), false)
     }
 
     /** The only part of the frame that takes touches: mode, frame rate, layout, collapse, close and the tools. */
     private fun frameStrip(): View {
-        val w = FRAME_STRIP_W
-        val card = glassCard(w, FRAME_STRIP_H)
-        card.put(modeChip(116, 28, 10f), 8, 8, 116, 28)
-        val fpsChip = chip(fpsText(), 52, 28, 11f)
-        fpsChip.isClickable = true
-        fpsChip.isFocusable = true
-        fpsChip.contentDescription = "Frame rate, tap for details"
-        fpsChip.setOnClickListener { explainPerf() }
-        live { fpsChip.text = fpsText() }
-        card.put(fpsChip, 128, 8, 52, 28)
-        card.put(switchButton(30), 186, 7, 30, 30)
-        card.put(collapseButton(30), 220, 7, 30, 30)
-        card.put(closeButton(30), 254, 7, 30, 30)
-        classicTools.forEachIndexed { index, tool ->
-            card.put(toolButton(tool), 8 + index * 46, 48, 40, 40)
-        }
+        // Compact control dock. The six tools live on the frame's lower cyan rails.
+        val card = glassCard(FRAME_STRIP_W, FRAME_STRIP_H)
+        card.put(modeChip(82, 26, 9f), 6, 7, 82, 26)
+        card.put(layoutStepButton(previous = true), 92, 7, 26, 26)
+        card.put(switchButton(26), 121, 7, 26, 26)
+        card.put(layoutStepButton(previous = false), 150, 7, 26, 26)
+        card.put(collapseButton(26), 179, 7, 26, 26)
+        card.put(closeButton(26), 208, 7, 26, 26)
         return card
+    }
+
+    private fun layoutStepButton(previous: Boolean): CircleIconButton {
+        val path = if (previous) "M15 5l-7 7 7 7" else "M9 5l7 7-7 7"
+        val label = if (previous) "Previous overlay layout" else "Next overlay layout"
+        return CircleIconButton(this, path, label, 26).apply {
+            setOnClickListener {
+                val entries = Overlay.entries
+                val index = if (previous) (overlay.ordinal - 1 + entries.size) % entries.size
+                    else (overlay.ordinal + 1) % entries.size
+                chooseLayout(entries[index])
+            }
+        }
+    }
+
+    private fun frameToolGroup(tools: List<Tool>): View {
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(0, 0, 0, 0)
+        }
+        tools.forEach { tool ->
+            val button = CircleIconButton(this, tool.icon, tool.label, 28)
+            button.setOnClickListener { onTool(tool) }
+            button.setOnLongClickListener { onToolHold(tool); true }
+            themed {
+                when {
+                    toolActive(tool) -> button.setOn(true)
+                    tool.primary -> button.primary()
+                    else -> button.idle()
+                }
+            }
+            group.addView(button, LinearLayout.LayoutParams(dp(32), dp(32)))
+        }
+        return group
     }
 
     // Energy Rail: two slim rails on the screen edges, each opens a flyout ---------------------------
@@ -2954,8 +2991,8 @@ class GameOverlayService : Service() {
         private const val KEY_FRAME_Y = "frame_strip_y"
         private const val KEY_ORBIT_X = "orbit_x"
         private const val KEY_ORBIT_Y = "orbit_y"
-        private const val FRAME_STRIP_W = 292
-        private const val FRAME_STRIP_H = 96
+        private const val FRAME_STRIP_W = 240
+        private const val FRAME_STRIP_H = 40
         private const val FRAME_PULSE_EVERY_MS = 9_000L
         private const val ORBIT_RING = 96
         private const val RAIL_W = 38
