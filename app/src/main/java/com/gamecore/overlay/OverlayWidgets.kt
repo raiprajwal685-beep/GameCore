@@ -1234,266 +1234,139 @@ internal class NeonFrameView(context: Context) : View(context) {
     var batteryText: String = "\u2014"
     var fpsText: String = "\u2014"
     var frameText: String = ""
-
-    /** How much of the outline is drawn, 0 to 1. The startup animation runs it from 0 to 1. */
     var reveal: Float = 1f
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    /** Where a bright streak is on its way round the outline, 0 to 1, or -1 when there is none. */
     var pulse: Float = -1f
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    /** Camera cutout depth in px on the left and right; the frame starts after it. */
     var insetLeft: Int = 0
-        set(value) {
-            field = value
-            invalidate()
-        }
     var insetRight: Int = 0
-        set(value) {
-            field = value
-            invalidate()
-        }
 
-    private val outline = Path()
-    private val extend = Path()
-    private val fleck = Path()
-    private val outside = Path()
+    private val frame = Path()
     private val inner = Path()
-    private val drawn = Path()
-    private val streak = Path()
-    private val measure = PathMeasure()
-    private val matrix = Matrix()
-    private val box = RectF()
-    private val dash = DashPathEffect(floatArrayOf(9f * density, 6f * density), 0f)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val lowerRail = Path()
+    private val sideDetail = Path()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        isSubpixelText = true
+    }
+    private val box = RectF()
 
     init {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     override fun onDraw(canvas: Canvas) {
-        val margin = 3f * density
-        val l = insetLeft + margin
-        val t = margin
-        val r = width - insetRight - margin
-        val b = height - margin
+        val l = insetLeft.toFloat() + 2f * density
+        val r = width.toFloat() - insetRight.toFloat() - 2f * density
         val w = r - l
-        val h = b - t
+        val h = height.toFloat()
         if (w < 160f * density || h < 120f * density) return
-        outline.reset()
-        var i = 0
-        while (i + 1 < SHAPE.size) {
-            val x = l + SHAPE[i] * w
-            val y = t + SHAPE[i + 1] * h
-            if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
-            i += 2
-        }
-        outline.close()
-        val progress = reveal.coerceIn(0f, 1f)
 
-        // A faint haze between the outline and the screen edge.
-        outside.reset()
-        outside.fillType = Path.FillType.EVEN_ODD
-        outside.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
-        outside.addPath(outline)
-        fill.color = Color.argb((34f * progress).toInt(), 58, 12, 108)
-        canvas.drawPath(outside, fill)
+        // The frame is intentionally outline-only: the game remains visible through the centre.
+        frame.reset()
+        frame.moveTo(l, h * 0.205f)
+        frame.cubicTo(l + w * 0.10f, h * 0.105f, l + w * 0.31f, h * 0.055f, l + w * 0.49f, h * 0.055f)
+        frame.cubicTo(l + w * 0.70f, h * 0.055f, r - w * 0.10f, h * 0.105f, r, h * 0.205f)
+        frame.lineTo(l + w * 0.885f, h * 0.755f)
+        frame.cubicTo(l + w * 0.855f, h * 0.825f, l + w * 0.765f, h * 0.845f, l + w * 0.675f, h * 0.885f)
+        frame.cubicTo(l + w * 0.60f, h * 0.925f, l + w * 0.56f, h * 0.865f, l + w * 0.50f, h * 0.865f)
+        frame.cubicTo(l + w * 0.44f, h * 0.865f, l + w * 0.40f, h * 0.925f, l + w * 0.325f, h * 0.885f)
+        frame.cubicTo(l + w * 0.235f, h * 0.845f, l + w * 0.145f, h * 0.825f, l + w * 0.115f, h * 0.755f)
+        frame.close()
 
-        // The glowing line: wide and faint, narrower and brighter, then a pale core.
-        val line: Path = if (progress >= 0.999f) {
-            outline
-        } else {
-            measure.setPath(outline, false)
-            drawn.reset()
-            measure.getSegment(0f, measure.length * progress, drawn, true)
-            drawn
-        }
-        // The outline is always purple, like the reference picture; only the gauges follow the mode.
-        strokePath(canvas, line, 14f, Color.argb(26, 150, 50, 230))
-        strokePath(canvas, line, 8f, Color.argb(66, 170, 70, 245))
-        strokePath(canvas, line, 3.6f, Color.argb(170, 196, 100, 255))
-        strokePath(canvas, line, 1.5f, CORE)
+        // Broad, low-opacity violet body edge, followed by restrained magenta keylines.
+        stroke(canvas, frame, 27f, Color.argb(18, 190, 35, 255))
+        stroke(canvas, frame, 14f, Color.argb(30, 190, 45, 255))
+        stroke(canvas, frame, 5.0f, Color.argb(105, 202, 72, 245))
+        stroke(canvas, frame, 1.7f, Color.argb(205, 239, 151, 255))
 
-        // Every straight side runs a little past its corners, so the lines cross like the reference.
-        extend.reset()
-        val corners = SHAPE.size / 2
-        for (j in 0 until corners) {
-            val ax = l + SHAPE[2 * j] * w
-            val ay = t + SHAPE[2 * j + 1] * h
-            val next = (j + 1) % corners
-            val bx = l + SHAPE[2 * next] * w
-            val by = t + SHAPE[2 * next + 1] * h
-            val dx = bx - ax
-            val dy = by - ay
-            val length = sqrt(dx * dx + dy * dy)
-            if (length < 1f) continue
-            val over = min(length * 0.12f, 26f * density)
-            val ux = dx / length
-            val uy = dy / length
-            extend.moveTo(ax - ux * over, ay - uy * over)
-            extend.lineTo(bx + ux * over, by + uy * over)
-        }
-        strokePath(canvas, extend, 3f, Color.argb((44f * progress).toInt(), 170, 70, 245))
-        strokePath(canvas, extend, 1.1f, Color.argb((160f * progress).toInt(), 222, 160, 255))
+        // Inner angular rail: the pale cyan line visible just inside the purple frame.
+        inner.reset()
+        inner.moveTo(l + w * 0.085f, h * 0.245f)
+        inner.cubicTo(l + w * 0.20f, h * 0.17f, l + w * 0.34f, h * 0.145f, l + w * 0.50f, h * 0.145f)
+        inner.cubicTo(l + w * 0.66f, h * 0.145f, l + w * 0.80f, h * 0.17f, r - w * 0.085f, h * 0.245f)
+        inner.lineTo(l + w * 0.825f, h * 0.69f)
+        inner.cubicTo(l + w * 0.75f, h * 0.765f, l + w * 0.65f, h * 0.79f, l + w * 0.58f, h * 0.82f)
+        inner.cubicTo(l + w * 0.54f, h * 0.84f, l + w * 0.53f, h * 0.80f, l + w * 0.50f, h * 0.80f)
+        inner.cubicTo(l + w * 0.47f, h * 0.80f, l + w * 0.46f, h * 0.84f, l + w * 0.42f, h * 0.82f)
+        inner.cubicTo(l + w * 0.35f, h * 0.79f, l + w * 0.25f, h * 0.765f, l + w * 0.175f, h * 0.69f)
+        inner.close()
+        stroke(canvas, inner, 7f, Color.argb(22, 0, 190, 255))
+        stroke(canvas, inner, 2.2f, Color.argb(155, 0, 202, 255))
 
-        // A second, dashed line a little inside, like the double rail of the reference.
-        inner.set(outline)
-        matrix.setScale(1f - 18f * density / w, 1f - 18f * density / h, l + w / 2f, t + h / 2f)
-        inner.transform(matrix)
-        stroke.pathEffect = dash
-        strokePath(canvas, inner, 1f, Color.argb((120f * progress).toInt(), 120, 215, 255))
-        stroke.pathEffect = null
+        // Lower dome rail and its short cyan centre accents.
+        lowerRail.reset()
+        lowerRail.moveTo(l + w * 0.31f, h * 0.925f)
+        lowerRail.cubicTo(l + w * 0.40f, h * 0.89f, l + w * 0.44f, h * 0.875f, l + w * 0.50f, h * 0.875f)
+        lowerRail.cubicTo(l + w * 0.56f, h * 0.875f, l + w * 0.60f, h * 0.89f, l + w * 0.69f, h * 0.925f)
+        stroke(canvas, lowerRail, 9f, Color.argb(22, 0, 195, 255))
+        stroke(canvas, lowerRail, 2.6f, Color.argb(175, 0, 205, 255))
 
-        // Short cyan-blue sparks on the line, as in the reference.
-        if (progress >= 0.999f) {
-            measure.setPath(outline, false)
-            val total = measure.length
-            fleck.reset()
-            for (at in FLECKS) {
-                val from = total * at
-                measure.getSegment(from, min(from + total * 0.014f, total), fleck, true)
-            }
-            strokePath(canvas, fleck, 6f, Color.argb(70, 70, 190, 255))
-            strokePath(canvas, fleck, 2.4f, Color.argb(235, 150, 235, 255))
-        }
+        // Small cyan side plates and short broken circuit marks.
+        sideDetail.reset()
+        sideDetail.moveTo(l + w * 0.075f, h * 0.59f)
+        sideDetail.lineTo(l + w * 0.145f, h * 0.64f)
+        sideDetail.lineTo(l + w * 0.165f, h * 0.72f)
+        sideDetail.moveTo(r - w * 0.075f, h * 0.59f)
+        sideDetail.lineTo(r - w * 0.145f, h * 0.64f)
+        sideDetail.lineTo(r - w * 0.165f, h * 0.72f)
+        sideDetail.moveTo(l + w * 0.32f, h * 0.095f)
+        sideDetail.lineTo(l + w * 0.345f, h * 0.115f)
+        sideDetail.moveTo(r - w * 0.32f, h * 0.095f)
+        sideDetail.lineTo(r - w * 0.345f, h * 0.115f)
+        stroke(canvas, sideDetail, 2f, Color.argb(170, 0, 190, 255))
 
-        if (pulse in 0f..1f) {
-            measure.setPath(outline, false)
-            val length = measure.length
-            val start = pulse * length
-            val tail = length * 0.18f
-            streak.reset()
-            measure.getSegment(start, min(start + tail, length), streak, true)
-            if (start + tail > length) measure.getSegment(0f, start + tail - length, streak, true)
-            strokePath(canvas, streak, 7f, Color.argb(120, 200, 110, 255))
-            strokePath(canvas, streak, 2.4f, Color.argb(240, 255, 245, 255))
-        }
+        // GPU left, CPU right. Their compact readouts sit in the upper side shoulders.
+        drawSideGauge(canvas, l + w * 0.135f, h * 0.32f, gpu, "GPU", gpuText, false)
+        drawSideGauge(canvas, r - w * 0.135f, h * 0.32f, cpu, "CPU", cpuText, true)
 
-        if (progress < 0.55f) return
-
-        // Gauges: CPU on the left edge, GPU on the right edge, RAM and battery along the bottom.
-        val gaugeTop = t + 0.32f * h
-        val gaugeBottom = t + 0.78f * h
-        gaugeVertical(canvas, l + 12f * density, gaugeTop, gaugeBottom, cpu, "CPU", cpuText, false)
-        gaugeVertical(canvas, r - 12f * density - 5f * density, gaugeTop, gaugeBottom, gpu, "GPU", gpuText, true)
-        val gaugeY = t + 0.90f * h - 16f * density
-        gaugeHorizontal(canvas, l + 0.10f * w, l + 0.32f * w, gaugeY, ram, "RAM", ramText)
-        gaugeHorizontal(canvas, l + 0.68f * w, l + 0.90f * w, gaugeY, battery, "BAT", batteryText)
-
-        // The tab at the bottom centre: frame rate, with the frame time beside it.
-        val centreX = l + w / 2f
-        val middle = t + 0.935f * h
-        text.letterSpacing = 0f
+        // FPS is centred in the lower purple dome.
+        val cx = l + w * 0.5f
         text.textAlign = Paint.Align.CENTER
-        text.color = Color.WHITE
-        text.textSize = 22f * density
-        canvas.drawText(fpsText, centreX, middle + 0.36f * 22f * density, text)
-        val half = text.measureText(fpsText) / 2f
-        text.textSize = 9f * density
-        text.letterSpacing = 0.15f
-        text.color = Accent.light
-        text.textAlign = Paint.Align.RIGHT
-        canvas.drawText("FPS", centreX - half - 6f * density, middle + 3.2f * density, text)
         text.letterSpacing = 0f
-        text.color = Pal.MUTED
-        text.textAlign = Paint.Align.LEFT
-        canvas.drawText(frameText, centreX + half + 6f * density, middle + 3.2f * density, text)
+        text.color = Color.WHITE
+        text.textSize = 21f * density
+        canvas.drawText(fpsText, cx, h * 0.965f, text)
+        text.textSize = 8f * density
+        text.letterSpacing = 0.18f
+        text.color = Color.rgb(100, 220, 255)
+        canvas.drawText("FPS", cx, h * 0.988f, text)
     }
 
-    private fun strokePath(canvas: Canvas, path: Path, widthDp: Float, color: Int) {
-        stroke.strokeWidth = widthDp * density
-        stroke.color = color
-        canvas.drawPath(path, stroke)
+    private fun stroke(canvas: Canvas, path: Path, widthDp: Float, color: Int) {
+        paint.strokeWidth = widthDp * density
+        paint.color = color
+        paint.pathEffect = null
+        canvas.drawPath(path, paint)
     }
 
-    private fun gaugeVertical(
-        canvas: Canvas, x: Float, top: Float, bottom: Float, fraction: Float?,
-        label: String, value: String, alignRight: Boolean
+    private fun drawSideGauge(
+        canvas: Canvas, x: Float, y: Float, fraction: Float?, label: String, value: String, right: Boolean
     ) {
-        val count = 14
-        val gap = 2f * density
-        val segment = ((bottom - top) - gap * (count - 1)) / count
-        val thickness = 5f * density
-        val filled = ((fraction ?: 0f).coerceIn(0f, 1f) * count).roundToInt()
-        for (i in 0 until count) {
-            val low = bottom - i * (segment + gap)
-            box.set(x, low - segment, x + thickness, low)
-            fill.color = when {
-                i >= filled -> Color.argb(40, 255, 255, 255)
-                i == filled - 1 -> Accent.pale
-                else -> Accent.main
-            }
-            canvas.drawRoundRect(box, density, density, fill)
-        }
-        text.textAlign = if (alignRight) Paint.Align.RIGHT else Paint.Align.LEFT
-        val edge = if (alignRight) x + thickness else x
+        text.textAlign = if (right) Paint.Align.RIGHT else Paint.Align.LEFT
         text.letterSpacing = 0.12f
-        text.color = Accent.light
         text.textSize = 9f * density
-        canvas.drawText(label, edge, top - 22f * density, text)
+        text.color = Color.rgb(125, 225, 255)
+        canvas.drawText(label, x, y, text)
         text.letterSpacing = 0f
-        text.color = Color.WHITE
-        text.textSize = 13f * density
-        canvas.drawText(value, edge, top - 7f * density, text)
-    }
-
-    private fun gaugeHorizontal(
-        canvas: Canvas, x0: Float, x1: Float, y: Float, fraction: Float?, label: String, value: String
-    ) {
-        val count = 16
-        val gap = 2f * density
-        val segment = ((x1 - x0) - gap * (count - 1)) / count
-        val thickness = 5f * density
-        val filled = ((fraction ?: 0f).coerceIn(0f, 1f) * count).roundToInt()
-        for (i in 0 until count) {
-            val left = x0 + i * (segment + gap)
-            box.set(left, y, left + segment, y + thickness)
-            fill.color = when {
-                i >= filled -> Color.argb(40, 255, 255, 255)
-                i == filled - 1 -> Accent.pale
-                else -> Accent.main
-            }
-            canvas.drawRoundRect(box, density, density, fill)
-        }
-        text.textAlign = Paint.Align.LEFT
-        text.letterSpacing = 0.12f
-        text.color = Accent.light
-        text.textSize = 9f * density
-        canvas.drawText(label, x0, y - 6f * density, text)
-        text.letterSpacing = 0f
-        text.textAlign = Paint.Align.RIGHT
-        text.color = Color.WHITE
         text.textSize = 12f * density
-        canvas.drawText(value, x1, y - 6f * density, text)
-    }
+        text.color = Color.WHITE
+        canvas.drawText(value, x, y + 15f * density, text)
 
-    private companion object {
-        /** The pale, almost white heart of the purple line. */
-        val CORE: Int = Color.rgb(255, 226, 255)
-
-        /** Where the cyan sparks sit on the outline, as fractions of its length. */
-        val FLECKS = floatArrayOf(0.09f, 0.47f, 0.83f)
-
-        /** The outline as fractions of the usable area, clockwise from the left: angled corners and a tab top and bottom. */
-        val SHAPE = floatArrayOf(
-            0.000f, 0.200f, 0.060f, 0.100f, 0.340f, 0.100f, 0.385f, 0.030f,
-            0.615f, 0.030f, 0.660f, 0.100f, 0.940f, 0.100f, 1.000f, 0.200f,
-            1.000f, 0.800f, 0.940f, 0.900f, 0.660f, 0.900f, 0.615f, 0.970f,
-            0.385f, 0.970f, 0.340f, 0.900f, 0.060f, 0.900f, 0.000f, 0.800f
-        )
+        val barW = 42f * density
+        val barH = 3f * density
+        val left = if (right) x - barW else x
+        val top = y + 23f * density
+        box.set(left, top, left + barW, top + barH)
+        fill.color = Color.argb(48, 180, 225, 255)
+        canvas.drawRoundRect(box, barH, barH, fill)
+        box.right = left + barW * (fraction ?: 0f).coerceIn(0f, 1f)
+        fill.color = Color.rgb(0, 200, 255)
+        canvas.drawRoundRect(box, barH, barH, fill)
     }
 }
 

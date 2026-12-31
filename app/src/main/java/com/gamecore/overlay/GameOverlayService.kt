@@ -1218,7 +1218,6 @@ class GameOverlayService : Service() {
                     .setInterpolator(if (v.tag == TAG_LEFT || v.tag == TAG_RIGHT) OvershootInterpolator(0.6f) else DecelerateInterpolator())
                     .start()
                 introKits[v]?.let { playIntro(it) }
-                if (v.tag == TAG_FRAME) playFrameIntro()
             }
         })
     }
@@ -1959,39 +1958,6 @@ class GameOverlayService : Service() {
         return (if (savedX >= 0) savedX else defX).coerceIn(0, maxX) to (if (savedY >= 0) savedY else defY).coerceIn(0, maxY)
     }
 
-    // Neon Frame: a glowing outline round the screen, plus a small control strip --------------------
-
-    private val framePulseLoop = object : Runnable {
-        override fun run() {
-            val neon = frameNeon ?: return
-            if (destroyed || ending || !animationsOn()) return
-            framePulseAnim?.cancel()
-            framePulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1700L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { neon.pulse = it.animatedValue as Float }
-                start()
-            }
-            handler.postDelayed({ neon.pulse = -1f }, 1750L)
-            handler.postDelayed(this, FRAME_PULSE_EVERY_MS)
-        }
-    }
-
-    /** The outline draws itself round the screen, then a bright streak runs round it now and then. */
-    private fun playFrameIntro() {
-        val neon = frameNeon ?: return
-        if (!animationsOn()) return
-        neon.reveal = 0f
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 950L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { neon.reveal = it.animatedValue as Float }
-            start()
-        }
-        handler.removeCallbacks(framePulseLoop)
-        handler.postDelayed(framePulseLoop, 1500L)
-    }
-
     private fun buildFrame() {
         val root = FrameLayout(this)
         root.tag = TAG_FRAME
@@ -2023,8 +1989,6 @@ class GameOverlayService : Service() {
         addWindow(frameStrip(), Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
             tapOrDrag(lp, KEY_FRAME_X, KEY_FRAME_Y, null)
         })
-        handler.removeCallbacks(framePulseLoop)
-        if (animationsOn()) handler.postDelayed(framePulseLoop, 3000L)
     }
 
     /** The only part of the frame that takes touches: mode, frame rate, layout, collapse, close and the tools. */
