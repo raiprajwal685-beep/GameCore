@@ -455,10 +455,6 @@ class GameOverlayService : Service() {
         sweeper?.cancel()
         sweeper = null
         picker = null
-        handler.removeCallbacks(framePulseLoop)
-        framePulseAnim?.cancel()
-        framePulseAnim = null
-        frameNeon = null
     }
 
     private fun addWindow(
@@ -1364,8 +1360,6 @@ class GameOverlayService : Service() {
     /** Orbit: whether the ring of tools is fanned out around the hub. */
     private var orbitFan = false
 
-    private var frameNeon: NeonFrameView? = null
-    private var framePulseAnim: ValueAnimator? = null
 
     /**
      * Saves the mode (the dashboard shows the same one) and, if a game session is running, applies
@@ -1963,7 +1957,6 @@ class GameOverlayService : Service() {
         root.tag = TAG_FRAME
         val neon = NeonFrameView(this)
         root.addView(neon, FrameLayout.LayoutParams(MATCH, MATCH))
-        frameNeon = neon
         themed { neon.invalidate() }
         live {
             neon.cpu = fraction(perf.cpuPercent)
