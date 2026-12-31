@@ -2012,8 +2012,10 @@ class GameOverlayService : Service() {
         return CircleIconButton(this, path, label, 26).apply {
             setOnClickListener {
                 val entries = Overlay.entries
-                val index = if (previous) (overlay.ordinal - 1 + entries.size) % entries.size
-                    else (overlay.ordinal + 1) % entries.size
+                // Qualify the service property: the apply receiver is the button.
+                val currentIndex = this@GameOverlayService.overlay.let { current -> entries.indexOf(current) }
+                val index = if (previous) (currentIndex - 1 + entries.size) % entries.size
+                    else (currentIndex + 1) % entries.size
                 chooseLayout(entries[index])
             }
         }
