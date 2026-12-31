@@ -2161,11 +2161,24 @@ class GameOverlayService : Service() {
                 SolarTool.MUTE -> flip(Toggle.MUTE)
                 SolarTool.DND -> flip(Toggle.DND)
                 SolarTool.VIBRATION -> flip(Toggle.VIBRATION)
-                SolarTool.VOLUME -> toast("Use the Volume control in the main overlay.")
-                SolarTool.BRIGHTNESS -> toast("Use the Brightness control in the main overlay.")
+                SolarTool.VOLUME -> showSolarLevel(Level.VOLUME)
+                SolarTool.BRIGHTNESS -> showSolarLevel(Level.BRIGHTNESS)
             }
         }
-        addWindow(solar, Gravity.CENTER, 0, 0, false, fullHeight = true, fullWidth = true)
+        val root = fixedFrame(340, 340)
+        root.put(solar, 0, 36, 340, 300)
+        root.put(closeButton(28), 6, 4, 28, 28)
+        root.put(collapseButton(28), 306, 4, 28, 28)
+        addWindow(root, Gravity.CENTER, 0, 0, true)
+    }
+
+    /** Opens the real system level slider in a small companion card from Saturn. */
+    private fun showSolarLevel(level: Level) {
+        val card = fixedFrame(260, 76)
+        card.setBackgroundColor(Color.argb(242, 8, 12, 22))
+        card.put(levelRow(level), 10, 24, 240, 44)
+        card.put(closeButton(22), 232, 2, 22, 22)
+        addWindow(card, Gravity.CENTER, 0, 0, true)
     }
 
     // Orbit: a round hub; tap it and the tools fan out around it -------------------------------------
