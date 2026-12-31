@@ -1,0 +1,526 @@
+package com.gamecore.overlay
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Solar System overlay view inspired by Solar System Scope.
+ *
+ * Overview: sun + orbiting planets with continuous real-time animation.
+ * Tap a planet → zoom-in and show that planet's tool panel (encyclopedia style).
+ * Tap the sun → performance mode + overlay layout switcher.
+ */
+class SolarSystemView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
+
+    var onSunTapped: (() -> Unit)? = null
+    var onPlanetTapped: ((SolarBody) -> Unit)? = null
+    var onBackFromZoom: (() -> Unit)? = null
+    var onToolTapped: ((SolarTool) -> Unit)? = null
+
+    private var zoomedBody: SolarBody? = null
+    private var zoomProgress = 0f
+    private var animatingZoom = false
+
+    private val bodies = SolarBody.entries.toTypedArray()
+    private val angles = FloatArray(bodies.size) { it * 0.9f }
+
+    private var lastFrameMs = 0L
+    private val orbitAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 16_000L
+        repeatCount = ValueAnimator.INFINITE
+        addUpdateListener {
+            val now = SystemClock.elapsedRealtime()
+            val dt = if (lastFrameMs == 0L) 0.016f else ((now - lastFrameMs) / 1000f).coerceIn(0.008f, 0.05f)
+            lastFrameMs = now
+            for (i in bodies.indices) {
+                if (bodies[i] == SolarBody.SUN) continue
+                angles[i] += bodies[i].orbitSpeed * dt
+            }
+            invalidate()
+        }
+    }
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(28, 80, 160, 255)
+        strokeWidth = 1f
+        style = Paint.Style.STROKE
+    }
+    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(55, 120, 180, 255)
+        strokeWidth = 1.2f
+        style = Paint.Style.STROKE
+    }
+    private val orbitAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(90, 255, 180, 60)
+        strokeWidth = 1.4f
+        style = Paint.Style.STROKE
+    }
+    private val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sunGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val planetPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val planetGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 200, 220, 255)
+        textSize = 11f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val panelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 8, 12, 22)
+        style = Paint.Style.FILL
+    }
+    private val panelStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 60, 140, 255)
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        style = Paint.Style.STROKE
+    }
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 18f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(180, 140, 180, 255)
+        textSize = 10f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val toolLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 220, 230, 255)
+        textSize = 12f * resources.displayMetrics.density
+    }
+    private val toolValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 100, 180, 255)
+        textSize = 11f * resources.displayMetrics.density
+        textAlign = Paint.Align.RIGHT
+    }
+    private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 180, 210, 255)
+        textSize = 16f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+
+    private val bodyCenters = Array(bodies.size) { FloatArray(2) }
+    private val bodyRadii = FloatArray(bodies.size)
+    private val toolHitRects = ArrayList<RectF>()
+    private val toolHitIds = ArrayList<SolarTool>()
+    private var backHitRect = RectF()
+    private var sunHitRadius = 0f
+
+    init {
+        bgPaint.shader = RadialGradient(
+            0f, 0f, 800f,
+            intArrayOf(Color.rgb(6, 10, 24), Color.rgb(2, 4, 12)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        orbitAnimator.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        orbitAnimator.cancel()
+    }
+
+    fun isZoomed(): Boolean = zoomedBody != null
+
+    fun zoomOut() {
+        if (zoomedBody == null) return
+        animateZoom(false)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val cx = w / 2f
+        val cy = h / 2f
+
+        canvas.drawRect(0f, 0f, w, h, bgPaint)
+        drawGrid(canvas, w, h)
+
+        if (zoomProgress < 0.95f) {
+            canvas.save()
+            val scale = 1f - zoomProgress * 0.55f
+            canvas.scale(scale, scale, cx, cy)
+            canvas.translate(0f, -zoomProgress * h * 0.12f)
+            drawOverview(canvas, cx, cy, min(w, h))
+            canvas.restore()
+        }
+
+        if (zoomProgress > 0.05f) {
+            drawZoomed(canvas, w, h, zoomProgress)
+        }
+    }
+
+    private fun drawGrid(canvas: Canvas, w: Float, h: Float) {
+        val step = dp(48f)
+        var x = 0f
+        while (x < w) {
+            canvas.drawLine(x, 0f, x, h, gridPaint)
+            x += step
+        }
+        var y = 0f
+        while (y < h) {
+            canvas.drawLine(0f, y, w, y, gridPaint)
+            y += step
+        }
+    }
+
+    private fun drawOverview(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+        val maxOrbit = size * 0.42f
+
+        for (body in bodies) {
+            if (body == SolarBody.SUN) continue
+            val r = body.orbitRadius * maxOrbit
+            val paint = if (body.ordinal % 2 == 0) orbitPaint else orbitAccentPaint
+            canvas.drawCircle(cx, cy, r, paint)
+        }
+
+        for ((i, body) in bodies.withIndex()) {
+            val (x, y, radius) = bodyPosition(i, cx, cy, maxOrbit)
+            bodyCenters[i][0] = x
+            bodyCenters[i][1] = y
+            bodyRadii[i] = radius
+
+            if (body == SolarBody.SUN) {
+                sunHitRadius = radius * 1.6f
+                drawSun(canvas, x, y, radius)
+            } else {
+                drawPlanet(canvas, x, y, radius, body)
+                labelPaint.alpha = (200 * (1f - zoomProgress)).toInt().coerceIn(0, 255)
+                canvas.drawText(body.label, x, y + radius + dp(14f), labelPaint)
+            }
+        }
+    }
+
+    private fun bodyPosition(index: Int, cx: Float, cy: Float, maxOrbit: Float): Triple<Float, Float, Float> {
+        val body = bodies[index]
+        if (body == SolarBody.SUN) {
+            return Triple(cx, cy, maxOrbit * 0.09f)
+        }
+        val r = body.orbitRadius * maxOrbit
+        val a = angles[index]
+        val x = cx + cos(a) * r
+        val y = cy + sin(a) * r * 0.72f
+        val radius = maxOrbit * body.size
+        return Triple(x, y, radius)
+    }
+
+    private fun drawSun(canvas: Canvas, x: Float, y: Float, radius: Float) {
+        sunGlowPaint.shader = RadialGradient(
+            x, y, radius * 2.8f,
+            intArrayOf(Color.argb(90, 255, 200, 80), Color.argb(0, 255, 160, 40)),
+            floatArrayOf(0.3f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y, radius * 2.8f, sunGlowPaint)
+
+        sunPaint.shader = RadialGradient(
+            x - radius * 0.25f, y - radius * 0.25f, radius * 1.4f,
+            intArrayOf(Color.rgb(255, 245, 200), Color.rgb(255, 180, 40), Color.rgb(220, 100, 20)),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y, radius, sunPaint)
+    }
+
+    private fun drawPlanet(canvas: Canvas, x: Float, y: Float, radius: Float, body: SolarBody) {
+        planetGlowPaint.shader = RadialGradient(
+            x, y, radius * 2.2f,
+            intArrayOf(Color.argb(70, Color.red(body.color), Color.green(body.color), Color.blue(body.color)), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y, radius * 2.2f, planetGlowPaint)
+
+        planetPaint.shader = RadialGradient(
+            x - radius * 0.3f, y - radius * 0.3f, radius * 1.5f,
+            intArrayOf(lighten(body.color, 0.35f), body.color, darken(body.color, 0.35f)),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y, radius, planetPaint)
+
+        if (body == SolarBody.SATURN) {
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(160, 220, 190, 120)
+                strokeWidth = radius * 0.22f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawOval(x - radius * 1.7f, y - radius * 0.35f, x + radius * 1.7f, y + radius * 0.35f, ringPaint)
+        }
+    }
+
+    private fun drawZoomed(canvas: Canvas, w: Float, h: Float, t: Float) {
+        val body = zoomedBody ?: return
+        val alpha = (t * 255).toInt().coerceIn(0, 255)
+
+        val dim = Paint().apply { color = Color.argb((t * 180).toInt(), 0, 0, 0) }
+        canvas.drawRect(0f, 0f, w, h, dim)
+
+        val planetCx = w * 0.72f
+        val planetCy = h * 0.48f
+        val planetR = min(w, h) * 0.28f * (0.6f + 0.4f * t)
+
+        if (body == SolarBody.SUN) {
+            drawSun(canvas, planetCx, planetCy, planetR)
+        } else {
+            drawPlanet(canvas, planetCx, planetCy, planetR, body)
+        }
+
+        val panelW = w * 0.42f
+        val panelH = h * 0.82f
+        val panelL = dp(16f)
+        val panelT = (h - panelH) / 2f
+        val panelR = panelL + panelW
+        val panelB = panelT + panelH
+
+        panelBgPaint.alpha = alpha
+        panelStrokePaint.alpha = alpha
+        canvas.drawRoundRect(panelL, panelT, panelR, panelB, dp(10f), dp(10f), panelBgPaint)
+        canvas.drawRoundRect(panelL, panelT, panelR, panelB, dp(10f), dp(10f), panelStrokePaint)
+
+        backPaint.alpha = alpha
+        titlePaint.alpha = alpha
+        subtitlePaint.alpha = alpha
+        val titleY = panelT + dp(36f)
+        canvas.drawText("\u2039", panelL + dp(14f), titleY, backPaint)
+        canvas.drawText(body.label.uppercase(), panelL + dp(36f), titleY, titlePaint)
+        canvas.drawText(if (body == SolarBody.SUN) "STAR" else "PLANET", panelL + dp(36f), titleY + dp(16f), subtitlePaint)
+
+        backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(56f))
+
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(alpha, 100, 160, 255)
+            textSize = dp(11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.12f
+        }
+        canvas.drawText("TOOLS", panelL + dp(18f), panelT + dp(78f), headerPaint)
+
+        toolHitRects.clear()
+        toolHitIds.clear()
+        val tools = body.tools
+        val rowH = dp(36f)
+        var rowY = panelT + dp(96f)
+
+        for (tool in tools) {
+            val rowRect = RectF(panelL + dp(10f), rowY, panelR - dp(10f), rowY + rowH)
+            toolHitRects.add(RectF(rowRect))
+            toolHitIds.add(tool)
+
+            val rowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180)
+            }
+            canvas.drawRoundRect(rowRect, dp(4f), dp(4f), rowBg)
+
+            toolLabelPaint.alpha = alpha
+            toolValuePaint.alpha = alpha
+            canvas.drawText(tool.label, rowRect.left + dp(12f), rowRect.centerY() + dp(4f), toolLabelPaint)
+            canvas.drawText("\u203A", rowRect.right - dp(14f), rowRect.centerY() + dp(4f), toolValuePaint)
+
+            rowY += rowH + dp(6f)
+        }
+
+        val descPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((alpha * 0.7f).toInt(), 160, 180, 220)
+            textSize = dp(10f)
+        }
+        val desc = when (body) {
+            SolarBody.SUN -> "Tap a mode or layout to switch instantly."
+            else -> "Tap a tool to activate it."
+        }
+        canvas.drawText(desc, panelL + dp(18f), panelB - dp(22f), descPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.action != MotionEvent.ACTION_UP) return true
+
+        val x = event.x
+        val y = event.y
+
+        if (zoomedBody != null && zoomProgress > 0.7f) {
+            if (backHitRect.contains(x, y)) {
+                playTap()
+                animateZoom(false)
+                onBackFromZoom?.invoke()
+                return true
+            }
+            for (i in toolHitRects.indices) {
+                if (toolHitRects[i].contains(x, y)) {
+                    playTap()
+                    onToolTapped?.invoke(toolHitIds[i])
+                    return true
+                }
+            }
+            return true
+        }
+
+        val sunIdx = bodies.indexOf(SolarBody.SUN)
+        if (sunIdx >= 0) {
+            val dx = x - bodyCenters[sunIdx][0]
+            val dy = y - bodyCenters[sunIdx][1]
+            if (hypot(dx, dy) <= sunHitRadius) {
+                playTap()
+                zoomedBody = SolarBody.SUN
+                animateZoom(true)
+                onSunTapped?.invoke()
+                return true
+            }
+        }
+
+        for (i in bodies.indices) {
+            if (bodies[i] == SolarBody.SUN) continue
+            val dx = x - bodyCenters[i][0]
+            val dy = y - bodyCenters[i][1]
+            if (hypot(dx, dy) <= bodyRadii[i] * 1.8f) {
+                playTap()
+                zoomedBody = bodies[i]
+                animateZoom(true)
+                onPlanetTapped?.invoke(bodies[i])
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun animateZoom(zoomIn: Boolean) {
+        if (animatingZoom) return
+        animatingZoom = true
+        val start = zoomProgress
+        val end = if (zoomIn) 1f else 0f
+        ValueAnimator.ofFloat(start, end).apply {
+            duration = 420L
+            interpolator = DecelerateInterpolator(1.4f)
+            addUpdateListener {
+                zoomProgress = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    animatingZoom = false
+                    if (!zoomIn) zoomedBody = null
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun playTap() {
+        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    private fun lighten(color: Int, amount: Float): Int {
+        val r = (Color.red(color) + (255 - Color.red(color)) * amount).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(color) + (255 - Color.green(color)) * amount).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(color) + (255 - Color.blue(color)) * amount).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun darken(color: Int, amount: Float): Int {
+        val r = (Color.red(color) * (1f - amount)).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(color) * (1f - amount)).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(color) * (1f - amount)).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+}
+
+enum class SolarBody(
+    val label: String,
+    val orbitRadius: Float,
+    val size: Float,
+    val orbitSpeed: Float,
+    val color: Int,
+    val tools: List<SolarTool>
+) {
+    SUN(
+        "Sun", 0f, 0.11f, 0f,
+        Color.rgb(255, 200, 60),
+        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER)
+    ),
+    MERCURY(
+        "Mercury", 0.22f, 0.028f, 0.55f,
+        Color.rgb(180, 170, 160),
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD)
+    ),
+    VENUS(
+        "Venus", 0.32f, 0.038f, 0.42f,
+        Color.rgb(230, 190, 120),
+        listOf(SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER)
+    ),
+    EARTH(
+        "Earth", 0.42f, 0.042f, 0.35f,
+        Color.rgb(70, 130, 220),
+        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD)
+    ),
+    MARS(
+        "Mars", 0.52f, 0.034f, 0.28f,
+        Color.rgb(210, 90, 60),
+        listOf(SolarTool.BOOST, SolarTool.REPORT)
+    ),
+    JUPITER(
+        "Jupiter", 0.68f, 0.065f, 0.18f,
+        Color.rgb(210, 160, 100),
+        listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT)
+    ),
+    SATURN(
+        "Saturn", 0.82f, 0.055f, 0.13f,
+        Color.rgb(220, 200, 140),
+        listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE)
+    ),
+    URANUS(
+        "Uranus", 0.93f, 0.04f, 0.09f,
+        Color.rgb(120, 200, 210),
+        listOf(SolarTool.DND, SolarTool.VIBRATION)
+    )
+}
+
+enum class SolarTool(val label: String) {
+    MODE_CHANGER("Performance Mode"),
+    LAYOUT_SWITCHER("Overlay Layout"),
+    SCREENSHOT("Screenshot"),
+    RECORD("Record"),
+    TIMER("Timer"),
+    STOPWATCH("Stopwatch"),
+    COUNTER("Counter"),
+    BOOST("Boost"),
+    FPS("FPS Readout"),
+    PING("Ping"),
+    LOCK_HUD("Lock Readout"),
+    REPORT("Readout Report"),
+    FLASH("Flashlight"),
+    ROTATION("Rotation Lock"),
+    MAX_BRIGHT("Max Brightness"),
+    VOLUME("Volume"),
+    BRIGHTNESS("Brightness"),
+    MUTE("Mute"),
+    DND("Do Not Disturb"),
+    VIBRATION("Vibration")
+}
