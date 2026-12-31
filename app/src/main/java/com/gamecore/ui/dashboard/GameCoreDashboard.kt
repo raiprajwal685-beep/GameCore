@@ -434,14 +434,14 @@ fun GameCoreDashboard(
                         PanelButton(if (dashboardRepeatOne) "REPEAT: ONE" else "REPEAT: ALL", true, false, scale.value, onToggleDashboardRepeat)
                         dashboardAudioNames.take(4).forEachIndexed { index, name ->
                             Text(
-                                "\${if (index == 0) "♫" else "·"} $name",
+                                "${if (index == 0) "♫" else "·"} $name",
                                 color = if (index == 0) GcBright else GcMuted,
                                 fontSize = (9 * scale.value).sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (dashboardAudioCount > 4) Text("+ \${dashboardAudioCount - 4} more tracks", color = GcMuted, fontSize = (8 * scale.value).sp)
+                        if (dashboardAudioCount > 4) Text("+ ${dashboardAudioCount - 4} more tracks", color = GcMuted, fontSize = (8 * scale.value).sp)
                     }
                     Text(
                         if (dashboardAudioCount == 0) "Select multiple audio files from your phone."
