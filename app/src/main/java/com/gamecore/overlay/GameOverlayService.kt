@@ -42,12 +42,10 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import com.gamecore.R
 import com.gamecore.booster.BoostReport
 import com.gamecore.booster.BoosterEngine
 import com.gamecore.booster.PingProbe
@@ -457,6 +455,10 @@ class GameOverlayService : Service() {
         sweeper?.cancel()
         sweeper = null
         picker = null
+        handler.removeCallbacks(framePulseLoop)
+        framePulseAnim?.cancel()
+        framePulseAnim = null
+        frameNeon = null
     }
 
     private fun addWindow(
@@ -1216,6 +1218,7 @@ class GameOverlayService : Service() {
                     .setInterpolator(if (v.tag == TAG_LEFT || v.tag == TAG_RIGHT) OvershootInterpolator(0.6f) else DecelerateInterpolator())
                     .start()
                 introKits[v]?.let { playIntro(it) }
+                if (v.tag == TAG_FRAME) playFrameIntro()
             }
         })
     }
@@ -1362,6 +1365,8 @@ class GameOverlayService : Service() {
     /** Orbit: whether the ring of tools is fanned out around the hub. */
     private var orbitFan = false
 
+    private var frameNeon: NeonFrameView? = null
+    private var framePulseAnim: ValueAnimator? = null
 
     /**
      * Saves the mode (the dashboard shows the same one) and, if a game session is running, applies
@@ -1954,30 +1959,61 @@ class GameOverlayService : Service() {
         return (if (savedX >= 0) savedX else defX).coerceIn(0, maxX) to (if (savedY >= 0) savedY else defY).coerceIn(0, maxY)
     }
 
-    // Neon Frame: the user's supplied artwork with live GPU, CPU and FPS readouts.
+    // Neon Frame: a glowing outline round the screen, plus a small control strip --------------------
+
+    private val framePulseLoop = object : Runnable {
+        override fun run() {
+            val neon = frameNeon ?: return
+            if (destroyed || ending || !animationsOn()) return
+            framePulseAnim?.cancel()
+            framePulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1700L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { neon.pulse = it.animatedValue as Float }
+                start()
+            }
+            handler.postDelayed({ neon.pulse = -1f }, 1750L)
+            handler.postDelayed(this, FRAME_PULSE_EVERY_MS)
+        }
+    }
+
+    /** The outline draws itself round the screen, then a bright streak runs round it now and then. */
+    private fun playFrameIntro() {
+        val neon = frameNeon ?: return
+        if (!animationsOn()) return
+        neon.reveal = 0f
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 950L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { neon.reveal = it.animatedValue as Float }
+            start()
+        }
+        handler.removeCallbacks(framePulseLoop)
+        handler.postDelayed(framePulseLoop, 1500L)
+    }
 
     private fun buildFrame() {
         val root = FrameLayout(this)
         root.tag = TAG_FRAME
-        val artwork = ImageView(this).apply {
-            setImageResource(R.drawable.neon_frame)
-            scaleType = ImageView.ScaleType.FIT_XY
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        root.addView(artwork, FrameLayout.LayoutParams(MATCH, MATCH))
-
-        val readouts = NeonFrameView(this)
-        root.addView(readouts, FrameLayout.LayoutParams(MATCH, MATCH))
-        themed { readouts.invalidate() }
+        val neon = NeonFrameView(this)
+        root.addView(neon, FrameLayout.LayoutParams(MATCH, MATCH))
+        frameNeon = neon
+        themed { neon.invalidate() }
         live {
-            readouts.gpu = gpuFraction()
-            readouts.gpuText = gpuText()
-            readouts.cpu = fraction(perf.cpuPercent)
-            readouts.cpuText = pct(perf.cpuPercent)
-            readouts.fpsText = fpsText()
-            readouts.invalidate()
+            neon.cpu = fraction(perf.cpuPercent)
+            neon.cpuText = pct(perf.cpuPercent)
+            neon.gpu = gpuFraction()
+            neon.gpuText = gpuText()
+            neon.ram = snap.ramUsedFraction
+            neon.ramText = gb(snap.ramUsedGb)
+            neon.battery = snap.batteryPercent?.let { it / 100f }
+            neon.batteryText = pct(snap.batteryPercent)
+            neon.fpsText = fpsText()
+            neon.frameText = perf.frameMs?.let { oneDecimal(it) + (if (perf.fpsFromScreen) " ms screen" else " ms") }
+                ?: shortWhy(perf.fpsNote)
+            neon.invalidate()
         }
-        // Both layers are visual only; the full-screen window passes every touch to the game.
+        // The outline only draws: every touch goes through it to the game.
         addWindow(root, Gravity.TOP or Gravity.START, 0, 0, false, fullHeight = true, fullWidth = true, passThrough = true)
 
         val metrics = resources.displayMetrics
@@ -1987,6 +2023,8 @@ class GameOverlayService : Service() {
         addWindow(frameStrip(), Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
             tapOrDrag(lp, KEY_FRAME_X, KEY_FRAME_Y, null)
         })
+        handler.removeCallbacks(framePulseLoop)
+        if (animationsOn()) handler.postDelayed(framePulseLoop, 3000L)
     }
 
     /** The only part of the frame that takes touches: mode, frame rate, layout, collapse, close and the tools. */
