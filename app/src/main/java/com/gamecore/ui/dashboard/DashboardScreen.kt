@@ -108,6 +108,7 @@ fun DashboardScreen() {
     // Dashboard audio is a user-selected document URI with a persisted read grant.
     val audioPrefs = remember { context.getSharedPreferences("gamecore_dashboard_audio", Context.MODE_PRIVATE) }
     var dashboardAudioUri by remember { mutableStateOf(audioPrefs.getString("uri", null)) }
+    var dashboardAudioEnabled by remember { mutableStateOf(audioPrefs.getBoolean("enabled", true)) }
     val dashboardAudioName = remember(dashboardAudioUri) {
         dashboardAudioUri?.let { raw ->
             runCatching {
@@ -123,13 +124,14 @@ fun DashboardScreen() {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             dashboardAudioUri = uri.toString()
-            audioPrefs.edit().putString("uri", uri.toString()).apply()
+            dashboardAudioEnabled = true
+            audioPrefs.edit().putString("uri", uri.toString()).putBoolean("enabled", true).apply()
         }
     }
     val dashboardVisible = resumed && !libraryOpen && !rootShellOpen && !shizukuOpen && !boosterOpen
-    DisposableEffect(dashboardAudioUri, dashboardVisible) {
+    DisposableEffect(dashboardAudioUri, dashboardVisible, dashboardAudioEnabled) {
         var player: MediaPlayer? = null
-        if (dashboardVisible && dashboardAudioUri != null) {
+        if (dashboardVisible && dashboardAudioEnabled && dashboardAudioUri != null) {
             player = runCatching {
                 MediaPlayer().apply {
                     setDataSource(context, Uri.parse(dashboardAudioUri))
@@ -301,9 +303,15 @@ fun DashboardScreen() {
             onClearDashboardAudio = {
                 dashboardAudioUri?.let { runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
                 dashboardAudioUri = null
-                audioPrefs.edit().remove("uri").apply()
+                dashboardAudioEnabled = false
+                audioPrefs.edit().remove("uri").putBoolean("enabled", false).apply()
             },
             dashboardAudioName = dashboardAudioName,
+            dashboardAudioEnabled = dashboardAudioEnabled,
+            onToggleDashboardAudio = {
+                dashboardAudioEnabled = !dashboardAudioEnabled
+                audioPrefs.edit().putBoolean("enabled", dashboardAudioEnabled).apply()
+            },
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {
