@@ -173,7 +173,8 @@ class GameOverlayService : Service() {
         NOSTALGIA("Nostalgia", "A slim bar along the top edge"),
         FRAME("Neon Frame", "A glowing outline round the screen"),
         RAIL("Energy Rail", "Two slim rails, tap one to open it"),
-        ORBIT("Orbit", "A round hub, tools fan out around it");
+        ORBIT("Orbit", "A round hub, tools fan out around it"),
+        SOLAR("Solar System", "Orbiting planets with zoom-in tools");
 
         fun next() = entries[(ordinal + 1) % entries.size]
     }
@@ -428,6 +429,7 @@ class GameOverlayService : Service() {
                 Overlay.FRAME -> buildFrame()
                 Overlay.RAIL -> buildRail()
                 Overlay.ORBIT -> buildOrbit()
+                Overlay.SOLAR -> buildSolar()
             }
         }
         updateHud()
@@ -2132,6 +2134,38 @@ class GameOverlayService : Service() {
             10, 194, 176, 18
         )
         return card
+    }
+
+    // Solar System: animated planetary hub with contextual tool panels -----------------------------
+
+    private fun buildSolar() {
+        val solar = SolarSystemView(this)
+        solar.contentDescription = "Solar System overlay. Tap the sun for performance and layout tools; tap a planet for its tools."
+        solar.onToolTapped = { solarTool ->
+            when (solarTool) {
+                SolarTool.MODE_CHANGER -> showModePicker()
+                SolarTool.LAYOUT_SWITCHER -> showLayoutPicker()
+                SolarTool.SCREENSHOT -> onTool(Tool.SCREENSHOT)
+                SolarTool.RECORD -> onTool(Tool.RECORD)
+                SolarTool.TIMER -> onTool(Tool.TIMER)
+                SolarTool.STOPWATCH -> onTool(Tool.STOPWATCH)
+                SolarTool.COUNTER -> onTool(Tool.COUNTER)
+                SolarTool.BOOST -> onTool(Tool.BOOST)
+                SolarTool.FPS -> onTool(Tool.FPS)
+                SolarTool.PING -> onTool(Tool.PING)
+                SolarTool.LOCK_HUD -> onTool(Tool.LOCK_HUD)
+                SolarTool.REPORT -> onTool(Tool.REPORT)
+                SolarTool.FLASH -> onTool(Tool.FLASH)
+                SolarTool.ROTATION -> onTool(Tool.ROTATION)
+                SolarTool.MAX_BRIGHT -> onTool(Tool.MAX_BRIGHT)
+                SolarTool.MUTE -> flip(Toggle.MUTE)
+                SolarTool.DND -> flip(Toggle.DND)
+                SolarTool.VIBRATION -> flip(Toggle.VIBRATION)
+                SolarTool.VOLUME -> toast("Use the Volume control in the main overlay.")
+                SolarTool.BRIGHTNESS -> toast("Use the Brightness control in the main overlay.")
+            }
+        }
+        addWindow(solar, Gravity.CENTER, 0, 0, false, fullHeight = true, fullWidth = true)
     }
 
     // Orbit: a round hub; tap it and the tools fan out around it -------------------------------------
