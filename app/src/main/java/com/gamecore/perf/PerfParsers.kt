@@ -156,6 +156,24 @@ object PerfParsers {
         return ranked.sortedBy { it.first }.map { it.second }.take(3)
     }
 
+    private val resumedPackage = Regex("\\bu\\d+\\s+([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+)/")
+
+    /**
+     * The package of the app in front, from lines such as
+     * `topResumedActivity=ActivityRecord{1a2b u0 com.mobile.legends/.MainActivity t58}` or
+     * `mCurrentFocus=Window{1a2b u0 com.mobile.legends/com.mobile.legends.MainActivity}`.
+     * Entries with no `/activity` part (the notification shade, the status bar) are skipped.
+     */
+    fun parseForegroundPackage(text: String): String? {
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            if (line.length > 400) continue
+            val match = resumedPackage.find(line) ?: continue
+            return match.groupValues[1]
+        }
+        return null
+    }
+
     /** The name as printed, then the same name without its trailing "#number", for older builds. */
     fun layerNameVariants(layer: String): List<String> {
         val stripped = layer.replace(Regex("#\\d+$"), "")

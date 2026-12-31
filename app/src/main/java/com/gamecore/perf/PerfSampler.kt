@@ -15,8 +15,9 @@ import com.gamecore.runtime.RootAccess
  */
 class PerfSampler {
     private var path: String? = null
-    private var rootCache: Boolean? = null
+    @Volatile private var rootCache: Boolean? = null
     private var rootCheckedAt = 0L
+    private var rootAsked = false
     private val engine = PerfEngine({ id, argument -> probe(id, argument) })
 
     /** True when a privileged path was usable at the last sample. */
@@ -70,9 +71,46 @@ class PerfSampler {
             return out.toString()
         }
         val argument = packageName?.takeIf { PerfCommands.argv(PerfCommands.DIAG, it) != null }.orEmpty()
-        val reply = probe(PerfCommands.DIAG, argument)
-        out.appendLine(if (reply.ok) reply.text.trim() else "report script failed: ${reply.text}")
+        val front = foregroundPackage()
+        out.appendLine("app in front (from the system dumps): ${front ?: "not readable"}")
+        val identities = ArrayList<String>()
+        identities.add(via)
+        if (via == "Shizuku" && rootGranted()) identities.add("root")
+        for (identity in identities) {
+            if (identities.size > 1) out.appendLine("######## read as $identity ########")
+            val reply = runVia(identity, PerfCommands.DIAG, argument)
+            out.appendLine(if (reply.ok) reply.text.trim() else "report script failed: ${reply.text}")
+        }
         return out.toString().take(MAX_REPORT_CHARS)
+    }
+
+    /**
+     * The package of the app in front, read from the system's own dumps through Shizuku or root, so it
+     * works without Usage access and has no 30-second blind spot. Null when it cannot be read.
+     * It keeps no state, so it is safe to call from another thread while [sample] runs.
+     */
+    fun foregroundPackage(): String? {
+        val via = lightPath() ?: return null
+        val reply = runVia(via, PerfCommands.FOREGROUND, "")
+        return if (reply.ok) PerfParsers.parseForegroundPackage(reply.text) else null
+    }
+
+    /** True when [foregroundPackage] has a privileged path to use right now. */
+    fun canReadForeground(): Boolean = lightPath() != null
+
+    private fun lightPath(): String? = when {
+        ShizukuController.isReady() -> "Shizuku"
+        rootGranted() -> "root"
+        else -> null
+    }
+
+    /** Root was granted to GameCore, as seen by the dashboard or by this reader. Never asks. */
+    private fun rootGranted(): Boolean = RootAccess.cached() == true || rootCache == true
+
+    private fun runVia(via: String, probeId: String, argument: String): PerfCommands.Result = when (via) {
+        "Shizuku" -> ShizukuController.probe(probeId, argument)
+        "root" -> PerfCommands.run(probeId, argument, asRoot = true)
+        else -> PerfCommands.Result(false, NEEDS_ACCESS)
     }
 
     /** Forget the cached root answer, for example after the person granted root. */
@@ -82,7 +120,15 @@ class PerfSampler {
     }
 
     private fun choosePath(): String? {
-        if (ShizukuController.isReady()) return "Shizuku"
+        if (ShizukuController.isReady()) {
+            // Shizuku reads most things, but a shell identity is often not allowed to read the GPU
+            // files. Ask root once (the dashboard usually has already), so those can go through it.
+            if (!rootAsked && RootAccess.cached() == null && rootCache == null) {
+                rootAsked = true
+                rootCache = runCatching { RootAccess.check() }.getOrDefault(false)
+            }
+            return "Shizuku"
+        }
         // Running and allowed but not connected yet: connect, and use root for this sample meanwhile.
         ShizukuController.ensureConnected()
         return if (rootAvailable()) "root" else null
@@ -101,15 +147,20 @@ class PerfSampler {
         return found
     }
 
-    private fun probe(probeId: String, argument: String): PerfCommands.Result = when (path) {
-        "Shizuku" -> ShizukuController.probe(probeId, argument)
-        "root" -> PerfCommands.run(probeId, argument, asRoot = true)
-        else -> PerfCommands.Result(false, NEEDS_ACCESS)
+    private fun probe(probeId: String, argument: String): PerfCommands.Result {
+        val via = path ?: return PerfCommands.Result(false, NEEDS_ACCESS)
+        // CPU and GPU files: root sees more than the shell identity, so use it when it was granted
+        // and fall back to Shizuku when it does not answer.
+        if (via == "Shizuku" && probeId == PerfCommands.CPU_GPU && rootGranted()) {
+            val viaRoot = PerfCommands.run(probeId, argument, asRoot = true)
+            if (viaRoot.ok) return viaRoot
+        }
+        return runVia(via, probeId, argument)
     }
 
     companion object {
         const val NEEDS_ACCESS = "Needs Shizuku or root"
         private const val ROOT_RETRY_MS = 5 * 60 * 1000L
-        private const val MAX_REPORT_CHARS = 7_000
+        private const val MAX_REPORT_CHARS = 14_000
     }
 }

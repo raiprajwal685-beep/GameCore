@@ -17,6 +17,8 @@ object PerfCommands {
     const val SF_FLIPS = "sf_flips"
     /** Fixed read-only report of what this phone exposes for GPU load and game frames. */
     const val DIAG = "diag"
+    /** Which app is in front, read from the system's own activity and window dumps (no Usage access needed). */
+    const val FOREGROUND = "foreground"
 
     data class Result(val ok: Boolean, val text: String)
 
@@ -105,11 +107,17 @@ object PerfCommands {
         ).joinToString("\n")
     }
 
+    /** Fixed text, no argument: the lines of the system dumps that name the resumed and focused activity. */
+    private const val FOREGROUND_SCRIPT =
+        "dumpsys activity activities 2>/dev/null | grep -m4 ResumedActivity; " +
+            "dumpsys window 2>/dev/null | grep -m3 -E 'mCurrentFocus|mFocusedApp'"
+
     /** The command as an argument list for a plain process (Shizuku), or null when rejected. */
     fun argv(probeId: String, argument: String): List<String>? = when (probeId) {
         CPU_GPU -> listOf("sh", "-c", cpuGpuScript)
         SF_LAYERS -> listOf("dumpsys", "SurfaceFlinger", "--list")
         SF_FLIPS -> listOf("service", "call", "SurfaceFlinger", "1013")
+        FOREGROUND -> listOf("sh", "-c", FOREGROUND_SCRIPT)
         SF_LATENCY -> if (validLayer(argument)) listOf("dumpsys", "SurfaceFlinger", "--latency", argument) else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) listOf("sh", "-c", diagScript(argument)) else null
         else -> null
@@ -120,6 +128,7 @@ object PerfCommands {
         CPU_GPU -> cpuGpuScript
         SF_LAYERS -> "dumpsys SurfaceFlinger --list"
         SF_FLIPS -> "service call SurfaceFlinger 1013"
+        FOREGROUND -> FOREGROUND_SCRIPT
         SF_LATENCY -> if (validLayer(argument)) "dumpsys SurfaceFlinger --latency '$argument'" else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) diagScript(argument) else null
         else -> null

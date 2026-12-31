@@ -20,6 +20,8 @@
 - [x] Overlay and booster start for any game however it is opened (1.0.16, needs Usage access); the readout's surface-name check now accepts `@` (the likely reason FPS stayed empty); Readout report tool to collect real FPS and GPU data from a phone.
 - [x] FPS and GPU readers harden (1.0.17): clock-independent frame check, column fallback, whole-screen update count as a fallback, GPU clock (MHz) when no load file exists, wildcard GPU paths.
 - [ ] More GPU sources from real Readout reports (GPU shows a dash until a phone's real files are known).
-- [ ] Root clock tuning for Overclock and Diablo, with probe, read-back, restore and thermal abort (not started).
+- [x] Root clock tuning for Overclock and Diablo (1.0.19): probe, floors, read-back, restore, heat release, refresh rate. Not yet tried on a phone.
+- [x] FPS: measure the app in front when no game is attached (the screenshot showed "FPS no game" with Mobile Legends on screen), read the foreground app from the system dumps when Usage access is missing (1.0.19).
+- [ ] Solar System overlay layout (planned with the user first).
 - [x] Neon Frame, Energy Rail and Orbit overlay layouts (written from a picture and a description, not yet tried on a phone).
 - [ ] Device testing of the three new layouts: position, touch pass-through of the Neon Frame, and the frame colour.

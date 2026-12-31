@@ -31,6 +31,7 @@ import com.gamecore.runtime.GameMode
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Colours of one performance mode: the accent, a lighter tone for text and highlights, a deeper tone for fills. */
 internal class Tone(val main: Int, val light: Int, val deep: Int)
@@ -1261,6 +1262,8 @@ internal class NeonFrameView(context: Context) : View(context) {
         }
 
     private val outline = Path()
+    private val extend = Path()
+    private val fleck = Path()
     private val outside = Path()
     private val inner = Path()
     private val drawn = Path()
@@ -1306,7 +1309,7 @@ internal class NeonFrameView(context: Context) : View(context) {
         outside.fillType = Path.FillType.EVEN_ODD
         outside.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
         outside.addPath(outline)
-        fill.color = Accent.deepA((30f * progress).toInt())
+        fill.color = Color.argb((34f * progress).toInt(), 58, 12, 108)
         canvas.drawPath(outside, fill)
 
         // The glowing line: wide and faint, narrower and brighter, then a pale core.
@@ -1318,18 +1321,54 @@ internal class NeonFrameView(context: Context) : View(context) {
             measure.getSegment(0f, measure.length * progress, drawn, true)
             drawn
         }
-        strokePath(canvas, line, 12f, Accent.a(26))
-        strokePath(canvas, line, 7f, Accent.a(60))
-        strokePath(canvas, line, 3.4f, Accent.a(150))
-        strokePath(canvas, line, 1.4f, Accent.pale)
+        // The outline is always purple, like the reference picture; only the gauges follow the mode.
+        strokePath(canvas, line, 14f, Color.argb(26, 150, 50, 230))
+        strokePath(canvas, line, 8f, Color.argb(66, 170, 70, 245))
+        strokePath(canvas, line, 3.6f, Color.argb(170, 196, 100, 255))
+        strokePath(canvas, line, 1.5f, CORE)
+
+        // Every straight side runs a little past its corners, so the lines cross like the reference.
+        extend.reset()
+        val corners = SHAPE.size / 2
+        for (j in 0 until corners) {
+            val ax = l + SHAPE[2 * j] * w
+            val ay = t + SHAPE[2 * j + 1] * h
+            val next = (j + 1) % corners
+            val bx = l + SHAPE[2 * next] * w
+            val by = t + SHAPE[2 * next + 1] * h
+            val dx = bx - ax
+            val dy = by - ay
+            val length = sqrt(dx * dx + dy * dy)
+            if (length < 1f) continue
+            val over = min(length * 0.12f, 26f * density)
+            val ux = dx / length
+            val uy = dy / length
+            extend.moveTo(ax - ux * over, ay - uy * over)
+            extend.lineTo(bx + ux * over, by + uy * over)
+        }
+        strokePath(canvas, extend, 3f, Color.argb((44f * progress).toInt(), 170, 70, 245))
+        strokePath(canvas, extend, 1.1f, Color.argb((160f * progress).toInt(), 222, 160, 255))
 
         // A second, dashed line a little inside, like the double rail of the reference.
         inner.set(outline)
         matrix.setScale(1f - 18f * density / w, 1f - 18f * density / h, l + w / 2f, t + h / 2f)
         inner.transform(matrix)
         stroke.pathEffect = dash
-        strokePath(canvas, inner, 1f, Accent.lightA((90f * progress).toInt()))
+        strokePath(canvas, inner, 1f, Color.argb((120f * progress).toInt(), 120, 215, 255))
         stroke.pathEffect = null
+
+        // Short cyan-blue sparks on the line, as in the reference.
+        if (progress >= 0.999f) {
+            measure.setPath(outline, false)
+            val total = measure.length
+            fleck.reset()
+            for (at in FLECKS) {
+                val from = total * at
+                measure.getSegment(from, min(from + total * 0.014f, total), fleck, true)
+            }
+            strokePath(canvas, fleck, 6f, Color.argb(70, 70, 190, 255))
+            strokePath(canvas, fleck, 2.4f, Color.argb(235, 150, 235, 255))
+        }
 
         if (pulse in 0f..1f) {
             measure.setPath(outline, false)
@@ -1339,8 +1378,8 @@ internal class NeonFrameView(context: Context) : View(context) {
             streak.reset()
             measure.getSegment(start, min(start + tail, length), streak, true)
             if (start + tail > length) measure.getSegment(0f, start + tail - length, streak, true)
-            strokePath(canvas, streak, 7f, Accent.lightA(110))
-            strokePath(canvas, streak, 2.4f, Color.argb(235, 255, 255, 255))
+            strokePath(canvas, streak, 7f, Color.argb(120, 200, 110, 255))
+            strokePath(canvas, streak, 2.4f, Color.argb(240, 255, 245, 255))
         }
 
         if (progress < 0.55f) return
@@ -1442,6 +1481,12 @@ internal class NeonFrameView(context: Context) : View(context) {
     }
 
     private companion object {
+        /** The pale, almost white heart of the purple line. */
+        val CORE: Int = Color.rgb(255, 226, 255)
+
+        /** Where the cyan sparks sit on the outline, as fractions of its length. */
+        val FLECKS = floatArrayOf(0.09f, 0.47f, 0.83f)
+
         /** The outline as fractions of the usable area, clockwise from the left: angled corners and a tab top and bottom. */
         val SHAPE = floatArrayOf(
             0.000f, 0.200f, 0.060f, 0.100f, 0.340f, 0.100f, 0.385f, 0.030f,

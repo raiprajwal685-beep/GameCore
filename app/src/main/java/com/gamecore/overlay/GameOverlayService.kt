@@ -46,12 +46,14 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.gamecore.booster.BoostReport
 import com.gamecore.booster.BoosterEngine
 import com.gamecore.booster.PingProbe
 import com.gamecore.capture.CaptureActivity
 import com.gamecore.capture.ScreenRecorderService
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.data.models.AppCategory
+import com.gamecore.perf.PerfCommands
 import com.gamecore.perf.PerfReading
 import com.gamecore.perf.PerfSampler
 import com.gamecore.recognition.AppClassifier
@@ -154,6 +156,9 @@ class GameOverlayService : Service() {
     private var suppressedPackage: String? = null
     private var lastCheckedPackage: String? = null
     private var lastCheckedIsGame = false
+    @Volatile private var lastDumpWatchAt = 0L
+    private var guardAt = 0L
+    private var guardBusy = false
     private val idleWatcher = object : Runnable {
         override fun run() {
             idleWatch()
@@ -323,10 +328,10 @@ class GameOverlayService : Service() {
 
     /** While armed and with no game attached, looks at what is in front and attaches a game. */
     private fun idleWatch() {
-        if (!armed || ending || destroyed || checking || gamePackage != null || !tracker.hasUsageAccess()) return
+        if (!armed || ending || destroyed || checking || gamePackage != null || !canWatchForeground()) return
         checking = true
         worker.execute {
-            val current = runCatching { tracker.currentForegroundPackage() }.getOrNull()
+            val current = runCatching { foregroundForWatch() }.getOrNull()
             val game = current?.takeIf { it != suppressedPackage && isGame(it) }
             handler.post {
                 checking = false
@@ -334,6 +339,29 @@ class GameOverlayService : Service() {
                 if (game != null && gamePackage == null && !ending && !destroyed && armed) attachGame(game)
             }
         }
+    }
+
+    /** The app in front can be read: through Usage access, or through Shizuku or root. */
+    private fun canWatchForeground(): Boolean = tracker.hasUsageAccess() || perfSampler.canReadForeground()
+
+    /**
+     * The app in front. Usage events first (cheap, but they only show a change in the last 30 seconds);
+     * when they say nothing, or Usage access was never granted, the system's own dump through Shizuku
+     * or root, no more often than every few seconds. Worker thread only.
+     */
+    private fun foregroundForWatch(): String? {
+        val usage = if (tracker.hasUsageAccess()) tracker.currentForegroundPackage() else null
+        if (usage != null) return usage
+        val clock = now()
+        if (!perfSampler.canReadForeground() || clock - lastDumpWatchAt < DUMP_WATCH_MS) return null
+        lastDumpWatchAt = clock
+        return perfSampler.foregroundPackage()
+    }
+
+    /** The app the FPS reader should measure when no game is attached: whatever is in front, except GameCore. */
+    private fun appInFront(): String? {
+        val front = perfSampler.foregroundPackage() ?: runCatching { tracker.currentForegroundPackage() }.getOrNull()
+        return front?.takeIf { it != packageName && it != SYSTEM_UI && PerfCommands.validPackage(it) }
     }
 
     /** Same rules as the dashboard's Games list: Android's game category, name hints, then the person's own choice. */
@@ -599,6 +627,42 @@ class GameOverlayService : Service() {
         runRefreshers()
         watchSession()
         requestPerf()
+        guardClocks()
+    }
+
+    /**
+     * While the clocks are raised (Diablo and Overclock with root), checks the heat every few seconds
+     * and puts them back when the battery is hot or Android reports throttling.
+     */
+    private fun guardClocks() {
+        if (guardBusy || ending || destroyed || !booster.clocksPinned()) return
+        val clock = now()
+        if (clock - guardAt < GUARD_MS) return
+        guardAt = clock
+        guardBusy = true
+        val temp = snap.batteryTempC
+        val status = thermalStatus()
+        worker.execute {
+            val step = runCatching { booster.guardClocks(temp, status) }.getOrNull()
+            handler.post {
+                guardBusy = false
+                if (step != null) toast("Clocks: " + step.detail.take(160), long = true)
+            }
+        }
+    }
+
+    private fun thermalStatus(): Int? =
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching { (getSystemService(POWER_SERVICE) as PowerManager).currentThermalStatus }.getOrNull()
+        } else {
+            null
+        }
+
+    /** The clock and refresh-rate steps of a report as one short line, or null when the report has none. */
+    private fun clockLine(report: BoostReport?): String? {
+        val steps = report?.steps?.filter { it.name == "CPU/GPU clocks" || it.name == "Refresh rate" } ?: return null
+        if (steps.isEmpty()) return null
+        return steps.joinToString("\n") { it.name + " " + it.status.name.lowercase() + ": " + it.detail.take(170) }
     }
 
     private fun runRefreshers() {
@@ -862,7 +926,10 @@ class GameOverlayService : Service() {
         perfAt = clock
         val game = gamePackage
         perfWorker.execute {
-            val reading = runCatching { perfSampler.sample(game) }
+            // With no game attached (the overlay was opened by hand), measure the app in front, so
+            // the readout works on any game even before GameCore has recognised it.
+            val target = game ?: runCatching { appInFront() }.getOrNull()
+            val reading = runCatching { perfSampler.sample(target) }
                 .getOrElse { PerfReading(fpsNote = "Reading failed", cpuNote = "Reading failed", gpuNote = "Reading failed") }
             handler.post {
                 perfBusy = false
@@ -1102,6 +1169,7 @@ class GameOverlayService : Service() {
             handler.post {
                 if (report != null) toast("Boost: ${report.summary()}", long = true)
                 else toast("Boost could not start")
+                clockLine(report)?.let { toast(it, long = true) }
             }
         }
     }
@@ -1321,6 +1389,7 @@ class GameOverlayService : Service() {
                     },
                     long = true
                 )
+                clockLine(report)?.let { toast(it, long = true) }
             }
         }
     }
@@ -1399,10 +1468,10 @@ class GameOverlayService : Service() {
         showPopup(card)
     }
 
-    /** Plain statement of what each mode asks Android for. Overclock and Diablo do not touch clocks. */
+    /** Plain statement of what each mode does. Overclock and Diablo raise clock floors with root only. */
     private fun modeNote(mode: GameMode): String = when (mode) {
-        GameMode.OVERCLOCK -> "Game Mode performance. Clocks are not changed."
-        GameMode.DIABLO -> "Same Game Mode performance request as Overclock."
+        GameMode.OVERCLOCK -> "Game Mode performance. With root: CPU and GPU held at the stock top clock, highest refresh rate."
+        GameMode.DIABLO -> "Game Mode performance. With root: CPU and GPU minimum raised to about 90% of the top clock."
         GameMode.PERFORMANCE -> "Game Mode performance for the running game."
         GameMode.STANDARD -> "System default for the game."
         GameMode.POWER_SAVER -> "Game Mode battery saving."
@@ -1498,10 +1567,10 @@ class GameOverlayService : Service() {
     /** Ends the session when the game has been out of the foreground for a while. */
     private fun watchSession() {
         val game = gamePackage ?: return
-        if (ending || checking || !tracker.hasUsageAccess()) return
+        if (ending || checking || !canWatchForeground()) return
         checking = true
         worker.execute {
-            val current = runCatching { tracker.currentForegroundPackage() }.getOrNull()
+            val current = runCatching { foregroundForWatch() }.getOrNull()
             handler.post {
                 checking = false
                 onForeground(game, current)
@@ -2314,8 +2383,8 @@ class GameOverlayService : Service() {
     }
 
     private fun modeLine(mode: GameMode): String = when (mode) {
-        GameMode.OVERCLOCK -> "Game Mode perf"
-        GameMode.DIABLO -> "Game Mode perf"
+        GameMode.OVERCLOCK -> "Top clocks (root)"
+        GameMode.DIABLO -> "High clocks (root)"
         GameMode.PERFORMANCE -> "High perf"
         GameMode.STANDARD -> "System default"
         GameMode.POWER_SAVER -> "Saves power"
@@ -2971,6 +3040,8 @@ class GameOverlayService : Service() {
         private const val TICK_MS = 1500L
         private const val LEAVE_GRACE_MS = 20_000L
         private const val IDLE_WATCH_MS = 2_500L
+        private const val DUMP_WATCH_MS = 5_000L
+        private const val GUARD_MS = 4_000L
         private const val FIRST_WATCH_MS = 500L
         private const val NEVER_STARTED_MS = 60_000L
         private const val SYSTEM_UI = "com.android.systemui"

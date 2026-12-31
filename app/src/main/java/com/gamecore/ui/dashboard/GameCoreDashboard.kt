@@ -61,10 +61,10 @@ private fun GameMode.tint(): Color = when (this) {
     GameMode.ULTRA_POWER_SAVER -> Color(0xFF19D3C5)
 }
 
-/** Plain statement of what each mode asks Android for. Overclock and Diablo do not touch clocks. */
+/** Plain statement of what each mode does. Overclock and Diablo raise clock floors with root only. */
 private fun GameMode.note(): String = when (this) {
-    GameMode.OVERCLOCK -> "Asks Android's Game Mode for performance. Clocks are not changed."
-    GameMode.DIABLO -> "Same Game Mode performance request as Overclock."
+    GameMode.OVERCLOCK -> "Game Mode performance. With root: CPU and GPU held at the stock top clock and the highest refresh rate."
+    GameMode.DIABLO -> "Game Mode performance. With root: CPU and GPU minimum raised to about 90% of the top clock."
     GameMode.PERFORMANCE -> "Asks Android's Game Mode for performance."
     GameMode.STANDARD -> "System default, nothing is requested."
     GameMode.POWER_SAVER -> "Asks Android's Game Mode to save battery."
