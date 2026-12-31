@@ -111,6 +111,8 @@ fun GameCoreDashboard(
     onClearBackground: (forAll: Boolean) -> Unit = {},
     onPickDashboardAudio: () -> Unit = {},
     onClearDashboardAudio: () -> Unit = {},
+    onToggleDashboardAudio: () -> Unit = {},
+    dashboardAudioEnabled: Boolean = true,
     dashboardAudioName: String? = null
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
@@ -192,7 +194,7 @@ fun GameCoreDashboard(
         // Left tapered glass panel: installed games and honest telemetry placeholders.
         Box(
             Modifier.align(Alignment.TopStart).padding(start = 0.dp, top = u(56))
-                .width(leftWidth).height(panelHeight - u(40))
+                .width(leftWidth).height(panelHeight - u(8))
                 .clip(LeftPanelShape)
                 .background(Brush.linearGradient(listOf(Color(0x2BFFFFFF), Color(0x10150A0F), Color(0x22B90D31))))
                 .border(1.dp, GcBright.copy(alpha = 0.42f), LeftPanelShape)
@@ -201,7 +203,7 @@ fun GameCoreDashboard(
                 SectionEyebrow("GAMES", scale.value)
                 Spacer(Modifier.height(u(5)))
                 // Every game is listed; the list scrolls inside the panel and LIVE STATUS stays pinned below.
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(0.72f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                     if (games.isEmpty()) {
                         Text("No games found", color = GcMuted, fontSize = (11 * scale.value).sp)
                         Text("Open Library to scan apps", color = GcMuted.copy(alpha = .75f), fontSize = (9 * scale.value).sp)
@@ -383,7 +385,7 @@ fun GameCoreDashboard(
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .72f)).clickable { settingsPanelOpen = false })
                 Column(
                     Modifier.align(Alignment.Center).widthIn(min = u(300), max = u(560))
-                        .fillMaxWidth(.82f)
+                        .fillMaxWidth(.82f).heightIn(max = maxHeight * .9f).verticalScroll(rememberScrollState())
                         .clip(CutCornerShapeLarge)
                         .background(Brush.linearGradient(listOf(Color(0xF2221019), Color(0xF20D090D))))
                         .border(1.dp, GcBright.copy(alpha = .58f), CutCornerShapeLarge)
@@ -410,14 +412,22 @@ fun GameCoreDashboard(
                         dashboardAudioName ?: "No custom audio selected",
                         color = GcText, fontSize = (10 * scale.value).sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(u(8))) {
-                        PanelButton(if (dashboardAudioName == null) "CHOOSE AUDIO" else "CHANGE AUDIO", true, true, scale.value) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(u(6))) {
+                        PanelButton(if (dashboardAudioName == null) "CHOOSE" else "CHANGE", true, true, scale.value) {
                             settingsPanelOpen = false
                             onPickDashboardAudio()
                         }
-                        if (dashboardAudioName != null) PanelButton("REMOVE", true, false, scale.value, onClearDashboardAudio)
+                        if (dashboardAudioName != null) {
+                            PanelButton(if (dashboardAudioEnabled) "PAUSE" else "PLAY", true, false, scale.value, onToggleDashboardAudio)
+                            PanelButton("REMOVE", true, false, scale.value, onClearDashboardAudio)
+                        }
                     }
-                    Text("Audio plays while the dashboard is visible. Supported formats depend on Android's media codecs.", color = GcMuted.copy(alpha = .8f), fontSize = (9 * scale.value).sp)
+                    Text(
+                        if (dashboardAudioName == null) "Choose a local audio file for dashboard playback."
+                        else if (dashboardAudioEnabled) "Looping while the dashboard is open."
+                        else "Playback paused. Tap PLAY to resume.",
+                        color = GcMuted.copy(alpha = .8f), fontSize = (9 * scale.value).sp
+                    )
                 }
             }
         }
