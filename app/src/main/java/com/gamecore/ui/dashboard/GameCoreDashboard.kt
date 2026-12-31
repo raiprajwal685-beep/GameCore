@@ -385,7 +385,7 @@ fun GameCoreDashboard(
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .72f)).clickable { settingsPanelOpen = false })
                 Column(
                     Modifier.align(Alignment.Center).widthIn(min = u(300), max = u(560))
-                        .fillMaxWidth(.82f).heightIn(max = maxHeight * .9f).verticalScroll(rememberScrollState())
+                        .fillMaxWidth(.82f).verticalScroll(rememberScrollState())
                         .clip(CutCornerShapeLarge)
                         .background(Brush.linearGradient(listOf(Color(0xF2221019), Color(0xF20D090D))))
                         .border(1.dp, GcBright.copy(alpha = .58f), CutCornerShapeLarge)
