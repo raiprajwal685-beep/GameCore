@@ -105,37 +105,52 @@ fun DashboardScreen() {
     val gameHasOwnBackground = remember(backgroundRevision, selectedGamePackage) { backgrounds.hasOwn(selectedGamePackage) }
     val allGamesHaveBackground = remember(backgroundRevision) { backgrounds.hasAll() }
 
-    // Dashboard audio is a user-selected document URI with a persisted read grant.
+    // User-managed dashboard playlist. Persist URI grants and playlist order across launches.
     val audioPrefs = remember { context.getSharedPreferences("gamecore_dashboard_audio", Context.MODE_PRIVATE) }
-    var dashboardAudioUri by remember { mutableStateOf(audioPrefs.getString("uri", null)) }
+    var dashboardAudioUris by remember {
+        mutableStateOf(audioPrefs.getString("uris", null)?.split("\n")?.filter { it.isNotBlank() } ?: emptyList())
+    }
     var dashboardAudioEnabled by remember { mutableStateOf(audioPrefs.getBoolean("enabled", true)) }
-    val dashboardAudioName = remember(dashboardAudioUri) {
-        dashboardAudioUri?.let { raw ->
+    var dashboardRepeatOne by remember { mutableStateOf(audioPrefs.getBoolean("repeat_one", false)) }
+    var dashboardTrackIndex by remember { mutableIntStateOf(0) }
+    val dashboardAudioNames = remember(dashboardAudioUris) {
+        dashboardAudioUris.map { raw ->
             runCatching {
                 context.contentResolver.query(Uri.parse(raw), arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
-            }.getOrNull() ?: "Custom audio"
+            }.getOrNull() ?: "Audio track"
         }
     }
-    val pickDashboardAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val pickDashboardAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            val added = uris.mapNotNull { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    uri.toString()
+                }.getOrNull()
             }
-            dashboardAudioUri = uri.toString()
+            val updated = (dashboardAudioUris + added).distinct()
+            dashboardAudioUris = updated
+            dashboardTrackIndex = 0
             dashboardAudioEnabled = true
-            audioPrefs.edit().putString("uri", uri.toString()).putBoolean("enabled", true).apply()
+            audioPrefs.edit().putString("uris", updated.joinToString("\n")).putBoolean("enabled", true).apply()
         }
     }
     val dashboardVisible = resumed && !libraryOpen && !rootShellOpen && !shizukuOpen && !boosterOpen
-    DisposableEffect(dashboardAudioUri, dashboardVisible, dashboardAudioEnabled) {
+    DisposableEffect(dashboardAudioUris, dashboardVisible, dashboardAudioEnabled, dashboardRepeatOne, dashboardTrackIndex) {
         var player: MediaPlayer? = null
-        if (dashboardVisible && dashboardAudioEnabled && dashboardAudioUri != null) {
+        if (dashboardVisible && dashboardAudioEnabled && dashboardAudioUris.isNotEmpty()) {
+            val index = dashboardTrackIndex.coerceIn(0, dashboardAudioUris.lastIndex)
             player = runCatching {
                 MediaPlayer().apply {
-                    setDataSource(context, Uri.parse(dashboardAudioUri))
-                    isLooping = true
+                    setDataSource(context, Uri.parse(dashboardAudioUris[index]))
+                    isLooping = dashboardRepeatOne
+                    setOnCompletionListener {
+                        if (!dashboardRepeatOne && dashboardAudioUris.isNotEmpty()) {
+                            dashboardTrackIndex = (index + 1) % dashboardAudioUris.size
+                        }
+                    }
                     setOnPreparedListener { mp -> runCatching { mp.start() } }
                     setOnErrorListener { _, _, _ -> true }
                     prepareAsync()
@@ -301,12 +316,19 @@ fun DashboardScreen() {
             },
             onPickDashboardAudio = { pickDashboardAudio.launch(arrayOf("audio/*")) },
             onClearDashboardAudio = {
-                dashboardAudioUri?.let { runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                dashboardAudioUri = null
+                dashboardAudioUris.forEach { raw -> runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(raw), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                dashboardAudioUris = emptyList()
+                dashboardTrackIndex = 0
                 dashboardAudioEnabled = false
-                audioPrefs.edit().remove("uri").putBoolean("enabled", false).apply()
+                audioPrefs.edit().remove("uris").putBoolean("enabled", false).apply()
             },
-            dashboardAudioName = dashboardAudioName,
+            dashboardAudioNames = dashboardAudioNames,
+            dashboardAudioCount = dashboardAudioUris.size,
+            dashboardRepeatOne = dashboardRepeatOne,
+            onToggleDashboardRepeat = {
+                dashboardRepeatOne = !dashboardRepeatOne
+                audioPrefs.edit().putBoolean("repeat_one", dashboardRepeatOne).apply()
+            },
             dashboardAudioEnabled = dashboardAudioEnabled,
             onToggleDashboardAudio = {
                 dashboardAudioEnabled = !dashboardAudioEnabled
