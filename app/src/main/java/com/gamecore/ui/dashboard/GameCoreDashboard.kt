@@ -108,7 +108,10 @@ fun GameCoreDashboard(
     gameHasOwnBackground: Boolean = false,
     allGamesHaveBackground: Boolean = false,
     onPickBackground: (forAll: Boolean) -> Unit = {},
-    onClearBackground: (forAll: Boolean) -> Unit = {}
+    onClearBackground: (forAll: Boolean) -> Unit = {},
+    onPickDashboardAudio: () -> Unit = {},
+    onClearDashboardAudio: () -> Unit = {},
+    dashboardAudioName: String? = null
 ) {
     var selectedGame by remember(games) { mutableIntStateOf(0) }
     val hasGame = games.getOrNull(selectedGame) != null || activeGame != null
@@ -118,6 +121,7 @@ fun GameCoreDashboard(
     // The tint follows the saved mode and fades to the new one when the overlay changes it.
     val modeTint by animateColorAsState(currentMode.tint(), tween(520), label = "modeTint")
     var backgroundPanelOpen by remember { mutableStateOf(false) }
+    var settingsPanelOpen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(GcBg)) {
         val scale = minOf(maxWidth / 960f, maxHeight / 432f)
@@ -160,21 +164,12 @@ fun GameCoreDashboard(
                 Text("MADE BY PRAJWAL", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.4 * scale.value).sp)
                 Text("GAMECORE", color = GcMuted, fontSize = (9 * scale.value).sp, letterSpacing = (1.2 * scale.value).sp)
             }
-            Spacer(Modifier.width(u(24)))
-            TextButton(onClick = onRoot, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("ROOT", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = onShizuku, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("SHIZUKU", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = onBooster, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("BOOST", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = { backgroundPanelOpen = true }, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("BACKGROUND", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = onLibrary, contentPadding = PaddingValues(horizontal = u(7), vertical = 0.dp)) {
-                Text("LIBRARY", color = GcBright, fontSize = (10 * scale.value).sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(u(18)))
+            TextButton(
+                onClick = { settingsPanelOpen = true },
+                contentPadding = PaddingValues(horizontal = u(12), vertical = 0.dp)
+            ) {
+                Text("⚙ SETTINGS", color = GcBright, fontSize = (11 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (.8 * scale.value).sp)
             }
             // Shows the real overlay state and toggles it, with a touch target of at least 48dp.
             Row(
@@ -383,6 +378,66 @@ fun GameCoreDashboard(
                 }
             }
         }
+        AnimatedVisibility(visible = settingsPanelOpen, enter = fadeIn(tween(160)), exit = fadeOut(tween(120)), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .72f)).clickable { settingsPanelOpen = false })
+                Column(
+                    Modifier.align(Alignment.Center).widthIn(min = u(300), max = u(560))
+                        .fillMaxWidth(.82f)
+                        .clip(CutCornerShapeLarge)
+                        .background(Brush.linearGradient(listOf(Color(0xF2221019), Color(0xF20D090D))))
+                        .border(1.dp, GcBright.copy(alpha = .58f), CutCornerShapeLarge)
+                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
+                        .padding(u(20)),
+                    verticalArrangement = Arrangement.spacedBy(u(9))
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            SectionEyebrow("CONTROL CENTER", scale.value)
+                            Text("GAMECORE SETTINGS", color = GcText, fontSize = (19 * scale.value).sp, fontWeight = FontWeight.Black)
+                        }
+                        TextButton(onClick = { settingsPanelOpen = false }) { Text("CLOSE", color = GcBright) }
+                    }
+                    Text("SYSTEM ACCESS", color = GcMuted, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.4 * scale.value).sp)
+                    SettingsAction("ROOT", "Root permission and shell status", scale.value) { settingsPanelOpen = false; onRoot() }
+                    SettingsAction("SHIZUKU", "Service connection and authorization", scale.value) { settingsPanelOpen = false; onShizuku() }
+                    Text("GAMECORE", color = GcMuted, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.4 * scale.value).sp)
+                    SettingsAction("BOOST", "Performance and booster configuration", scale.value) { settingsPanelOpen = false; onBooster() }
+                    SettingsAction("BACKGROUND", "Choose a dashboard or game background", scale.value) { settingsPanelOpen = false; backgroundPanelOpen = true }
+                    SettingsAction("LIBRARY", "Installed apps and game classification", scale.value) { settingsPanelOpen = false; onLibrary() }
+                    Text("DASHBOARD AUDIO", color = GcMuted, fontSize = (9 * scale.value).sp, fontWeight = FontWeight.Bold, letterSpacing = (1.4 * scale.value).sp)
+                    Text(
+                        dashboardAudioName ?: "No custom audio selected",
+                        color = GcText, fontSize = (10 * scale.value).sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(u(8))) {
+                        PanelButton(if (dashboardAudioName == null) "CHOOSE AUDIO" else "CHANGE AUDIO", true, true, scale.value) {
+                            settingsPanelOpen = false
+                            onPickDashboardAudio()
+                        }
+                        if (dashboardAudioName != null) PanelButton("REMOVE", true, false, scale.value, onClearDashboardAudio)
+                    }
+                    Text("Audio plays while the dashboard is visible. Supported formats depend on Android's media codecs.", color = GcMuted.copy(alpha = .8f), fontSize = (9 * scale.value).sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAction(title: String, detail: String, scale: Float, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(CutCornerShapeSmall)
+            .background(Color.White.copy(alpha = .055f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = (12 * scale).dp, vertical = (9 * scale).dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = GcBright, fontSize = (10 * scale).sp, fontWeight = FontWeight.Bold, letterSpacing = (1 * scale).sp)
+            Text(detail, color = GcMuted, fontSize = (9 * scale).sp)
+        }
+        Text("›", color = GcBright, fontSize = (20 * scale).sp)
     }
 }
 
