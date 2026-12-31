@@ -131,6 +131,10 @@ class SolarSystemView @JvmOverloads constructor(
     private var sunHitRadius = 0f
 
     init {
+        // A bounded canvas keeps the orbital overlay compact instead of expanding to the display.
+        minimumWidth = dp(340f).roundToInt()
+        minimumHeight = dp(300f).roundToInt()
+        isClickable = true
         bgPaint.shader = RadialGradient(
             0f, 0f, 800f,
             intArrayOf(Color.rgb(6, 10, 24), Color.rgb(2, 4, 12)),
