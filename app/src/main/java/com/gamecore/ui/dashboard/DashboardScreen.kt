@@ -2,6 +2,8 @@ package com.gamecore.ui.dashboard
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -101,6 +103,38 @@ fun DashboardScreen() {
     val background = remember(backgroundRevision, selectedGamePackage) { backgrounds.resolve(selectedGamePackage) }
     val gameHasOwnBackground = remember(backgroundRevision, selectedGamePackage) { backgrounds.hasOwn(selectedGamePackage) }
     val allGamesHaveBackground = remember(backgroundRevision) { backgrounds.hasAll() }
+
+    // Dashboard audio is a user-selected document URI with a persisted read grant.
+    val audioPrefs = remember { context.getSharedPreferences("gamecore_dashboard_audio", Context.MODE_PRIVATE) }
+    var dashboardAudioUri by remember { mutableStateOf(audioPrefs.getString("uri", null)) }
+    val dashboardAudioName = remember(dashboardAudioUri) {
+        dashboardAudioUri?.let { Uri.parse(it).lastPathSegment?.substringAfterLast(':') ?: "Custom audio" }
+    }
+    val pickDashboardAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            dashboardAudioUri = uri.toString()
+            audioPrefs.edit().putString("uri", uri.toString()).apply()
+        }
+    }
+    val dashboardVisible = resumed && !libraryOpen && !rootShellOpen && !shizukuOpen && !boosterOpen
+    DisposableEffect(dashboardAudioUri, dashboardVisible) {
+        var player: MediaPlayer? = null
+        if (dashboardVisible && dashboardAudioUri != null) {
+            player = runCatching {
+                MediaPlayer().apply {
+                    setDataSource(context, Uri.parse(dashboardAudioUri))
+                    isLooping = true
+                    setOnErrorListener { mp, _, _ -> mp.release(); true }
+                    prepare()
+                    start()
+                }
+            }.getOrNull()
+        }
+        onDispose { runCatching { player?.stop() }; runCatching { player?.release() } }
+    }
 
     fun scanApps() {
         scope.launch {
@@ -256,6 +290,13 @@ fun DashboardScreen() {
                 backgrounds.clear(if (forAll) null else selectedGamePackage)
                 backgroundRevision++
             },
+            onPickDashboardAudio = { pickDashboardAudio.launch(arrayOf("audio/*")) },
+            onClearDashboardAudio = {
+                dashboardAudioUri?.let { runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                dashboardAudioUri = null
+                audioPrefs.edit().remove("uri").apply()
+            },
+            dashboardAudioName = dashboardAudioName,
             onLibrary = { libraryOpen = true },
             onOverlay = {
                 when {
