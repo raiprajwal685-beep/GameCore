@@ -2139,8 +2139,13 @@ class GameOverlayService : Service() {
     // Solar System: animated planetary hub with contextual tool panels -----------------------------
 
     private fun buildSolar() {
+        val glScene = SolarSystemGlView(this)
         val solar = SolarSystemView(this)
-        solar.contentDescription = "Solar System overlay. Tap the sun for performance and layout tools; tap a planet for its tools."
+        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress ->
+            glScene.updateCamera(yaw, pitch, zoom, focus, progress)
+        }
+        glScene.updateCamera(0f, 0.82f, 1f, null, 0f)
+        solar.contentDescription = "Solar System overlay. Drag to rotate, pinch to zoom. Tap a planet to fly toward it."
         solar.onToolTapped = { solarTool ->
             when (solarTool) {
                 SolarTool.MODE_CHANGER -> showModePicker()
@@ -2169,6 +2174,13 @@ class GameOverlayService : Service() {
             setBackgroundColor(Color.TRANSPARENT)
             isClickable = true
         }
+        root.addView(
+            glScene,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         root.addView(
             solar,
             FrameLayout.LayoutParams(
