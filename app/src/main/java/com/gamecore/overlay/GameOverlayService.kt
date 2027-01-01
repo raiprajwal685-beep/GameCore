@@ -2165,11 +2165,41 @@ class GameOverlayService : Service() {
                 SolarTool.BRIGHTNESS -> showSolarLevel(Level.BRIGHTNESS)
             }
         }
-        val root = fixedFrame(340, 340)
-        root.put(solar, 0, 36, 340, 300)
-        root.put(closeButton(28), 6, 4, 28, 28)
-        root.put(collapseButton(28), 306, 4, 28, 28)
-        addWindow(root, Gravity.CENTER, 0, 0, true)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+        }
+        root.addView(
+            solar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            closeButton(32),
+            FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(12)
+                topMargin = dp(12)
+            }
+        )
+        root.addView(
+            collapseButton(32),
+            FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply {
+                rightMargin = dp(12)
+                topMargin = dp(12)
+            }
+        )
+        addWindow(
+            root,
+            Gravity.TOP or Gravity.START,
+            0,
+            0,
+            true,
+            fullHeight = true,
+            intoCutout = true,
+            fullWidth = true
+        )
     }
 
     /** Opens the real system level slider in a small companion card from Saturn. */
