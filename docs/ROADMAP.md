@@ -24,6 +24,7 @@
 - [x] FPS: measure the app in front when no game is attached (the screenshot showed "FPS no game" with Mobile Legends on screen), read the foreground app from the system dumps when Usage access is missing (1.0.19).
 - [x] 1.0.20: a scrollable Toolbox and all tools in every layout, the Readout report saved as a file in Downloads, a second FPS method (SurfaceFlinger frame counter), a GPU folder scan for a real load number, and the Neon Frame redone on the user's neon visor picture (GPU left, CPU right, FPS lower middle, tools along the bottom, animated).
 - [x] 1.0.35: the Neon Frame picture cut down to the purple rim only (blue and cyan parts and the heavy bottom plates removed, clear middle), as the user asked ("just the purple overlay, like Iron Man's helmet from inside").
+- [x] 1.0.36: the Neon Frame gauges redrawn as thin holographic dials inside the rim (GPU and CPU dials, RAM and battery panels, a frame-rate half dial), after the user's Iron Man helmet picture. Not yet tried on a phone.
 - [ ] Solar System overlay layout: the design is the user's own. A first 3D version is on main; no further design work from this side unless asked.
 - [x] Neon Frame, Energy Rail and Orbit overlay layouts (written from a picture and a description, not yet tried on a phone).
 - [ ] Device testing of the three new layouts: position, touch pass-through of the Neon Frame, and the frame colour.

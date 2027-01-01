@@ -34,6 +34,8 @@ import android.widget.TextView
 import androidx.core.graphics.PathParser
 import com.gamecore.runtime.GameMode
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -1222,8 +1224,10 @@ internal class FeatureCard(
 
 
 /**
- * The Neon Frame layout: the neon visor picture stretched over the screen, with the GPU and CPU
- * gauges on its two sides and the frame rate in the dome at the bottom. It only draws; the window
+ * The Neon Frame layout: the purple visor rim stretched over the screen (the picture holds the rim
+ * only, the middle is transparent), with thin holographic dials floating inside it like the
+ * display in a helmet: GPU on the left, CPU on the right, memory and battery panels under them and
+ * the frame rate in the dome at the bottom. It only draws; the window
  * it sits in lets every touch through to the game. The picture's glow breathes slowly, a band of
  * light sweeps along its neon lines every few seconds (clipped to the picture's own pixels, so it
  * never spills into the see-through middle) and [flare] sends one quick extra sweep when the mode
@@ -1269,6 +1273,12 @@ internal class NeonFrameView(
         isSubpixelText = true
     }
     private val box = RectF()
+    private val oval = RectF()
+    private val panelPath = Path()
+    private val lavender = Color.rgb(196, 150, 255)
+    private val magenta = Color.rgb(238, 92, 255)
+    private val snow = Color.rgb(246, 238, 255)
+    private val mist = Color.rgb(212, 176, 255)
 
     private val picturePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) }
@@ -1308,7 +1318,7 @@ internal class NeonFrameView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!animated || art == null) return
+        if (!animated) return
         loopAnimator?.cancel()
         loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = LOOP_MS
@@ -1381,24 +1391,207 @@ internal class NeonFrameView(
         val picture = art
         if (picture != null) drawPicture(canvas, picture, l, r, h) else drawOutline(canvas, l, w, r, h)
 
-        // GPU left, CPU right. Their compact readouts sit in the upper side shoulders.
-        drawSideGauge(canvas, l + w * 0.145f, h * 0.335f, gpu, "GPU", gpuText, false, gpuSub)
-        drawSideGauge(canvas, r - w * 0.145f, h * 0.335f, cpu, "CPU", cpuText, true, "")
+        // Thin holographic readouts floating in the visor, like the heads-up display inside a helmet:
+        // a dial for the GPU on the left and one for the CPU on the right, each leaning a little
+        // toward the middle like the glass it is drawn on, a small panel under each (memory on the
+        // left, battery on the right) and the frame rate in a half dial in the dome. The middle
+        // stays clear. Sizes are in design units of h / 720.
+        val u = h / 720f
+        val spin = loop * 360f
+        val dialR = 86f * u
+        val dialY = h * 0.41f
+        val leftX = l + w * 0.15f
+        val rightX = r - w * 0.15f
+        drawDial(canvas, leftX, dialY, dialR, u, gpu, "GPU", gpuText, gpuSub, spin, 1)
+        drawDial(canvas, rightX, dialY, dialR, u, cpu, "CPU", cpuText, "", spin + 120f, -1)
+        val panelY = dialY + dialR + 30f * u
+        drawPanel(canvas, leftX + 18f * u, panelY, dialY, u, "RAM", ramText, ram, 1)
+        drawPanel(canvas, rightX - 18f * u, panelY, dialY, u, "BATTERY", batteryText, battery, -1)
 
-        // FPS is centred in the lower purple dome. With the picture the dome's bump rises to about
-        // 82% of the height, so the number sits just above it; the outline fallback has it lower.
-        val cx = l + w * 0.5f
-        val numberY = if (art != null) h * 0.745f else h * 0.965f
-        val labelY = if (art != null) h * 0.795f else h * 0.988f
+        // The dome's bump rises to about 82% of the height with the picture; the outline fallback
+        // has it a little lower.
+        val fpsY = if (art != null) h * 0.80f else h * 0.84f
+        drawFpsDial(canvas, l + w * 0.5f, fpsY, 68f * u, u)
+    }
+
+    private fun withAlpha(color: Int, alpha: Float): Int =
+        Color.argb((alpha * 255f).roundToInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    /** An arc around the current origin. Angles run clockwise from three o'clock, in degrees. */
+    private fun arcLine(canvas: Canvas, radius: Float, from: Float, sweep: Float, color: Int, alpha: Float, widthPx: Float) {
+        oval.set(-radius, -radius, radius, radius)
+        paint.strokeWidth = widthPx
+        paint.color = withAlpha(color, alpha)
+        paint.pathEffect = null
+        canvas.drawArc(oval, from, sweep, false, paint)
+    }
+
+    /** The lit part of a dial: a wide faint halo under a narrower one under the bright line. */
+    private fun glowArc(canvas: Canvas, radius: Float, from: Float, sweep: Float, widthPx: Float) {
+        arcLine(canvas, radius, from, sweep, magenta, 0.10f, widthPx * 3.2f)
+        arcLine(canvas, radius, from, sweep, magenta, 0.22f, widthPx * 1.8f)
+        arcLine(canvas, radius, from, sweep, magenta, 0.95f, widthPx)
+    }
+
+    private fun tickLine(canvas: Canvas, angleDeg: Float, inner: Float, outer: Float, color: Int, alpha: Float, widthPx: Float) {
+        val a = Math.toRadians(angleDeg.toDouble())
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        paint.strokeWidth = widthPx
+        paint.color = withAlpha(color, alpha)
+        paint.pathEffect = null
+        canvas.drawLine(c * inner, s * inner, c * outer, s * outer, paint)
+    }
+
+    /** Text that shrinks until it fits [maxWidth]. The paint's alignment and colour are set by the caller. */
+    private fun fitText(canvas: Canvas, s: String, x: Float, y: Float, size: Float, maxWidth: Float) {
+        text.textSize = max(size, 6.5f * density)
+        val wide = text.measureText(s)
+        if (wide > maxWidth && wide > 0f) text.textSize = max(text.textSize * maxWidth / wide, 5f * density)
+        canvas.drawText(s, x, y, text)
+    }
+
+    /**
+     * One dial: a faint outer ring with a marker circling it, 54 ticks that light up to the value, a
+     * thick arc for the value, a thin inner ring with three dashes turning slowly, and the label,
+     * the number and a short note in the middle. [fraction] null means there is no reading: the
+     * ticks and arc stay dark and the number is a dash. [side] is +1 on the left, -1 on the right.
+     */
+    private fun drawDial(
+        canvas: Canvas, cx: Float, cy: Float, radius: Float, u: Float, fraction: Float?,
+        label: String, value: String, sub: String, spin: Float, side: Int
+    ) {
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.skew(0.14f * side, 0f)
+        val startAngle = 135f
+        val sweepAngle = 270f
+        arcLine(canvas, radius + 15f * u, 0f, 360f, lavender, 0.35f, 1.1f * u)
+        arcLine(canvas, radius + 15f * u, -spin * 0.6f, 34f, magenta, 0.9f, 3f * u)
+        arcLine(canvas, radius + 22f * u, -spin * 0.6f + 180f, 25f, lavender, 0.7f, 1.6f * u)
+        val ticks = 54
+        for (i in 0..ticks) {
+            val lit = fraction != null && i.toFloat() / ticks <= fraction
+            val long = i % 9 == 0
+            tickLine(
+                canvas, startAngle + sweepAngle * i / ticks, radius + u, radius + (if (long) 9f else 5f) * u,
+                if (lit) magenta else lavender, if (lit) 0.95f else 0.45f, (if (long) 1.6f else 1f) * u
+            )
+        }
+        arcLine(canvas, radius - 16f * u, startAngle, sweepAngle, lavender, 0.16f, 9f * u)
+        if (fraction != null && fraction > 0f) {
+            glowArc(canvas, radius - 16f * u, startAngle, sweepAngle * fraction.coerceIn(0f, 1f), 9f * u)
+        }
+        arcLine(canvas, radius - 34f * u, 0f, 360f, lavender, 0.55f, 1.2f * u)
+        for (i in 0 until 3) arcLine(canvas, radius - 42f * u, spin + i * 120f, 46f, lavender, 0.85f, 2.2f * u)
+        arcLine(canvas, radius - 50f * u, 0f, 360f, lavender, 0.30f, 0.9f * u)
+
+        text.textAlign = Paint.Align.CENTER
+        text.letterSpacing = 0.12f
+        text.color = mist
+        fitText(canvas, label, 0f, -radius * 0.30f, radius * 0.17f, radius * 0.8f)
+        text.letterSpacing = 0f
+        text.color = snow
+        fitText(canvas, value, 0f, radius * 0.14f, radius * 0.44f, radius * 1.05f)
+        if (sub.isNotEmpty()) {
+            text.letterSpacing = 0.06f
+            text.color = withAlpha(mist, 0.85f)
+            fitText(canvas, sub, 0f, radius * 0.42f, radius * 0.13f, radius * 1.05f)
+        }
+        text.letterSpacing = 0f
+        text.color = withAlpha(mist, 0.7f)
+        fitText(canvas, "0", -radius * 0.62f, radius * 0.98f, radius * 0.12f, radius * 0.3f)
+        fitText(canvas, "100", radius * 0.62f, radius * 0.98f, radius * 0.12f, radius * 0.4f)
+        canvas.restore()
+    }
+
+    /**
+     * A small glass panel with a cut corner hanging from a dial on a thin line: a title on the left,
+     * the value on the right and a bar under them. [pivotY] is the dial's centre, so the panel
+     * leans exactly as the dial above it does.
+     */
+    private fun drawPanel(
+        canvas: Canvas, cx: Float, top: Float, pivotY: Float, u: Float,
+        title: String, value: String, fraction: Float?, side: Int
+    ) {
+        canvas.save()
+        canvas.translate(cx, pivotY)
+        canvas.skew(0.14f * side, 0f)
+        val y0 = top - pivotY
+        val pw = 140f * u
+        val ph = 48f * u
+        val cut = 10f * u
+        val x0 = -pw / 2f
+        val x1 = pw / 2f
+        val y1 = y0 + ph
+
+        paint.strokeWidth = 1.2f * u
+        paint.color = withAlpha(lavender, 0.6f)
+        canvas.drawLine(0f, y0 - 10f * u, 0f, y0, paint)
+        fill.color = withAlpha(magenta, 0.95f)
+        canvas.drawCircle(0f, y0 - 10f * u, 3f * u, fill)
+
+        panelPath.reset()
+        panelPath.moveTo(x0 + cut, y0)
+        panelPath.lineTo(x1, y0)
+        panelPath.lineTo(x1, y1 - cut)
+        panelPath.lineTo(x1 - cut, y1)
+        panelPath.lineTo(x0, y1)
+        panelPath.lineTo(x0, y0 + cut)
+        panelPath.close()
+        fill.color = Color.argb(97, 70, 24, 120)
+        canvas.drawPath(panelPath, fill)
+        paint.strokeWidth = 1.4f * u
+        paint.color = withAlpha(lavender, 0.85f)
+        paint.pathEffect = null
+        canvas.drawPath(panelPath, paint)
+
+        text.letterSpacing = 0.08f
+        text.textAlign = Paint.Align.LEFT
+        text.color = mist
+        fitText(canvas, title, x0 + 10f * u, y0 + 17f * u, ph * 0.26f, pw * 0.5f)
+        text.letterSpacing = 0f
+        text.textAlign = Paint.Align.RIGHT
+        text.color = snow
+        fitText(canvas, value, x1 - 10f * u, y0 + 17f * u, ph * 0.30f, pw * 0.42f)
+
+        val barY = y1 - 12f * u
+        paint.strokeWidth = 3f * u
+        paint.color = withAlpha(lavender, 0.28f)
+        canvas.drawLine(x0 + 10f * u, barY, x1 - 10f * u, barY, paint)
+        if (fraction != null && fraction > 0f) {
+            paint.color = withAlpha(magenta, 0.95f)
+            canvas.drawLine(x0 + 10f * u, barY, x0 + 10f * u + (pw - 20f * u) * fraction.coerceIn(0f, 1f), barY, paint)
+        }
+        canvas.restore()
+    }
+
+    /** The frame rate: a half dial over the top of the dome, full at 120 frames a second. */
+    private fun drawFpsDial(canvas: Canvas, cx: Float, cy: Float, radius: Float, u: Float) {
+        val fraction = fpsText.toFloatOrNull()?.let { (it / 120f).coerceIn(0f, 1f) }
+        canvas.save()
+        canvas.translate(cx, cy)
+        val ticks = 36
+        for (i in 0..ticks) {
+            val lit = fraction != null && i.toFloat() / ticks <= fraction
+            val long = i % 6 == 0
+            tickLine(
+                canvas, 180f + 180f * i / ticks, radius + u, radius + (if (long) 9f else 5f) * u,
+                if (lit) magenta else lavender, if (lit) 0.95f else 0.45f, (if (long) 1.6f else 1f) * u
+            )
+        }
+        arcLine(canvas, radius - 12f * u, 180f, 180f, lavender, 0.16f, 7f * u)
+        if (fraction != null && fraction > 0f) glowArc(canvas, radius - 12f * u, 180f, 180f * fraction, 7f * u)
+        arcLine(canvas, radius - 26f * u, 180f, 180f, lavender, 0.5f, 1f * u)
         text.textAlign = Paint.Align.CENTER
         text.letterSpacing = 0f
-        text.color = Color.WHITE
-        text.textSize = 18f * density
-        canvas.drawText(fpsText, cx, numberY, text)
-        text.textSize = 7f * density
+        text.color = snow
+        fitText(canvas, fpsText, 0f, -radius * 0.18f, radius * 0.52f, radius * 1.0f)
         text.letterSpacing = 0.18f
-        text.color = Color.rgb(100, 220, 255)
-        canvas.drawText("FPS", cx, labelY, text)
+        text.color = mist
+        fitText(canvas, "FPS", 0f, -radius * 0.18f + radius * 0.24f, radius * 0.15f, radius * 0.6f)
+        text.letterSpacing = 0f
+        canvas.restore()
     }
 
     /** The fallback outline, drawn from paths when the picture is missing. */
@@ -1475,38 +1668,6 @@ internal class NeonFrameView(
         paint.color = color
         paint.pathEffect = null
         canvas.drawPath(path, paint)
-    }
-
-    private fun drawSideGauge(
-        canvas: Canvas, x: Float, y: Float, fraction: Float?, label: String, value: String, right: Boolean, sub: String
-    ) {
-        text.textAlign = if (right) Paint.Align.RIGHT else Paint.Align.LEFT
-        text.letterSpacing = 0.12f
-        text.textSize = 8f * density
-        text.color = Color.rgb(125, 225, 255)
-        canvas.drawText(label, x, y, text)
-        text.letterSpacing = 0f
-        text.textSize = 10f * density
-        text.color = Color.WHITE
-        canvas.drawText(value, x, y + 15f * density, text)
-
-        val barW = 34f * density
-        val barH = 3f * density
-        val left = if (right) x - barW else x
-        val top = y + 23f * density
-        box.set(left, top, left + barW, top + barH)
-        fill.color = Color.argb(48, 180, 225, 255)
-        canvas.drawRoundRect(box, barH, barH, fill)
-        box.right = left + barW * (fraction ?: 0f).coerceIn(0f, 1f)
-        fill.color = Color.rgb(0, 200, 255)
-        canvas.drawRoundRect(box, barH, barH, fill)
-
-        if (sub.isNotEmpty()) {
-            text.letterSpacing = 0.08f
-            text.textSize = 6.5f * density
-            text.color = Color.rgb(160, 200, 225)
-            canvas.drawText(sub, x, top + barH + 9f * density, text)
-        }
     }
 
     private companion object {
