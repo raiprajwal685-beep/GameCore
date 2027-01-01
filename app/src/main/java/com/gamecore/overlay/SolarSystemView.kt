@@ -138,7 +138,7 @@ class SolarSystemView @JvmOverloads constructor(
         SolarTool.COUNTER, SolarTool.BOOST, SolarTool.FPS, SolarTool.PING,
         SolarTool.LOCK_HUD, SolarTool.REPORT, SolarTool.FLASH, SolarTool.ROTATION,
         SolarTool.MAX_BRIGHT, SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE,
-        SolarTool.DND, SolarTool.VIBRATION
+        SolarTool.DND, SolarTool.VIBRATION, SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER
     )
     private var showingMoons = false
     private var selectedMoon: String? = null
@@ -374,7 +374,7 @@ class SolarSystemView @JvmOverloads constructor(
         val alpha = (t * 255).toInt().coerceIn(0, 255)
         val dim = Paint().apply { color = Color.argb((t * 180).toInt(), 0, 0, 0) }
         canvas.drawRect(0f, 0f, w, h, dim)
-        val panelW = w * 0.46f
+        val panelW = min(w * 0.72f, dp(320f))
         val panelH = h * 0.90f
         val panelL = dp(10f)
         val panelT = (h - panelH) / 2f
@@ -443,7 +443,7 @@ class SolarSystemView @JvmOverloads constructor(
             }
         } else {
             canvas.drawText("TOOLS", panelL + dp(14f), panelT + dp(62f), headerPaint)
-            val pageSize = 3
+            val pageSize = 2
             val pageCount = (body.tools.size + pageSize - 1) / pageSize
             planetToolPage = if (pageCount == 0) 0 else planetToolPage.coerceIn(0, pageCount - 1)
             val start = planetToolPage * pageSize
@@ -547,7 +547,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (backHitRect.contains(x, y)) {
                 playTap()
                 when {
-                    selectedMoon != null -> selectedMoon = null
+                    selectedMoon != null -> { selectedMoon = null; notifyScene() }
                     showingMoons -> showingMoons = false
                     else -> {
                         animateZoom(false)
@@ -572,7 +572,7 @@ class SolarSystemView @JvmOverloads constructor(
             }
             if (showingMoons) {
                 for (i in moonHitRects.indices) if (moonHitRects[i].contains(x, y)) {
-                    playTap(); selectedMoon = moonHitIds[i]; moonToolPage = 0; invalidate(); return true
+                    playTap(); selectedMoon = moonHitIds[i]; moonToolPage = 0; notifyScene(); invalidate(); return true
                 }
                 if (onSceneTap?.invoke(x, y) == true) return true
                 return true
@@ -587,7 +587,7 @@ class SolarSystemView @JvmOverloads constructor(
                 playTap(); planetToolPage = (planetToolPage - 1).coerceAtLeast(0); invalidate(); return true
             }
             if (nextToolPageHitRect.contains(x, y)) {
-                playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((body.tools.size - 1).coerceAtLeast(0) / 3); invalidate(); return true
+                playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((body.tools.size - 1).coerceAtLeast(0) / 2); invalidate(); return true
             }
             if (onSceneTap?.invoke(x, y) == true) return true
             return true
@@ -736,7 +736,8 @@ enum class SolarBody(
         Color.rgb(70, 100, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
-    )}
+    )
+}
 
 enum class SolarTool(val label: String) {
     MODE_CHANGER("Performance Mode"),
