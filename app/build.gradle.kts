@@ -10,8 +10,8 @@ android {
         applicationId = "com.gamecore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "1.0.38"
+        versionCode = 41
+        versionName = "1.0.40"
     }
     sourceSets {
         getByName("main") {
