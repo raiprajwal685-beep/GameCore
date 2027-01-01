@@ -535,7 +535,7 @@ enum class SolarBody(
     NEPTUNE(
         "Neptune", 1.04f, 0.039f, 0.075f,
         Color.rgb(70, 100, 220),
-        listOf(SolarTool.TIMER, SolarTool.STOPWATCH),
+        emptyList(),
         listOf("Triton", "Proteus", "Nereid")
     )
 }
