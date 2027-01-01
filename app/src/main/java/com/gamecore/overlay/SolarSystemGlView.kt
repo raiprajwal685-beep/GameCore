@@ -1,7 +1,10 @@
 package com.gamecore.overlay
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.opengl.GLES20
+import android.opengl.GLUtils
+import com.gamecore.R
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.AttributeSet
@@ -21,7 +24,7 @@ class SolarSystemGlView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : GLSurfaceView(context, attrs) {
 
-    private val sceneRenderer = SceneRenderer()
+    private val sceneRenderer = SceneRenderer(context.applicationContext)
     init {
         setEGLContextClientVersion(2)
         setRenderer(sceneRenderer)
@@ -38,7 +41,7 @@ class SolarSystemGlView @JvmOverloads constructor(
 
     fun projectedBodyPositions(): List<Pair<Float, Float>> = sceneRenderer.projectedBodyPositions()
 
-    private class SceneRenderer : Renderer {
+    private class SceneRenderer(private val appContext: Context) : Renderer {
         @Volatile private var yaw = 0f
         @Volatile private var pitch = 0.82f
         @Volatile private var zoom = 1f
@@ -55,7 +58,17 @@ class SolarSystemGlView @JvmOverloads constructor(
         private var mvpHandle = 0
         private var colorHandle = 0
         private var lightHandle = 0
+        private var uvHandle = 0
+        private var textureHandle = 0
+        private var useTextureHandle = 0
+        private var emissiveHandle = 0
         private lateinit var sphere: FloatBuffer
+        private lateinit var sphereUv: FloatBuffer
+        private val planetTextures = IntArray(SolarBody.entries.size)
+        private val moonTextureCache = HashMap<String, Int>()
+        private var selectedMoonTextureName: String? = null
+        private var selectedMoonTextureId = 0
+        private var saturnRingTexture = 0
         private var vertexCount = 0
         private val projection = FloatArray(16)
         private val view = FloatArray(16)
@@ -95,9 +108,12 @@ class SolarSystemGlView @JvmOverloads constructor(
             val vertex = """
                 uniform mat4 uMvp;
                 attribute vec3 aPosition;
+                attribute vec2 aTexCoord;
                 varying vec3 vNormal;
+                varying vec2 vUv;
                 void main() {
                     vNormal = normalize(aPosition);
+                    vUv = aTexCoord;
                     gl_Position = uMvp * vec4(aPosition, 1.0);
                 }
             """.trimIndent()
@@ -105,22 +121,38 @@ class SolarSystemGlView @JvmOverloads constructor(
                 precision mediump float;
                 uniform vec4 uColor;
                 uniform vec3 uLight;
+                uniform sampler2D uTexture;
+                uniform float uUseTexture;
+                uniform float uEmissive;
                 varying vec3 vNormal;
+                varying vec2 vUv;
                 void main() {
+                    vec3 mapped = texture2D(uTexture, vUv).rgb;
+                    vec3 base = mix(uColor.rgb, mapped, uUseTexture);
                     float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
-                    float shade = 0.20 + diffuse * 0.80;
-                    gl_FragColor = vec4(uColor.rgb * shade, uColor.a);
+                    float shade = mix(0.20 + diffuse * 0.80, 1.0, uEmissive);
+                    gl_FragColor = vec4(base * shade, uColor.a);
                 }
             """.trimIndent()
             program = linkProgram(vertex, fragment)
             positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+            uvHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
             mvpHandle = GLES20.glGetUniformLocation(program, "uMvp")
             colorHandle = GLES20.glGetUniformLocation(program, "uColor")
             lightHandle = GLES20.glGetUniformLocation(program, "uLight")
-            val mesh = makeSphere(28, 20)
-            vertexCount = mesh.size / 3
-            sphere = ByteBuffer.allocateDirect(mesh.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            sphere.put(mesh).position(0)
+            textureHandle = GLES20.glGetUniformLocation(program, "uTexture")
+            useTextureHandle = GLES20.glGetUniformLocation(program, "uUseTexture")
+            emissiveHandle = GLES20.glGetUniformLocation(program, "uEmissive")
+            val mesh = makeSphere(48, 32)
+            vertexCount = mesh.first.size / 3
+            sphere = ByteBuffer.allocateDirect(mesh.first.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            sphere.put(mesh.first).position(0)
+            sphereUv = ByteBuffer.allocateDirect(mesh.second.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            sphereUv.put(mesh.second).position(0)
+            GLES20.glEnable(GLES20.GL_TEXTURE_2D)
+            GLES20.glUniform1i(textureHandle, 0)
+            loadPlanetTextures()
+            saturnRingTexture = loadTexture(R.raw.tex_saturn_ring, 2)
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -160,11 +192,15 @@ class SolarSystemGlView @JvmOverloads constructor(
             Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
             val visibleMoonTargets = ArrayList<Triple<Float, Float, SolarSceneMoonHit>>()
             val visibleBodyTargets = ArrayList<Pair<Float, Float>>(SolarBody.entries.size)
+            val activeMoonTexture = moonTextureFor(focusMoonName)
 
             GLES20.glUseProgram(program)
             GLES20.glEnableVertexAttribArray(positionHandle)
+            GLES20.glEnableVertexAttribArray(uvHandle)
             sphere.position(0)
+            sphereUv.position(0)
             GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
             GLES20.glUniform3f(lightHandle, -0.6f, 0.8f, 1.0f)
 
             val maxOrbit = 1.55f
@@ -176,12 +212,13 @@ class SolarSystemGlView @JvmOverloads constructor(
                 val pos = bodyPosition(body, yawRad)
                 visibleBodyTargets.add(projectPoint(pos))
                 val radius = if (body == SolarBody.SUN) 0.17f else body.size * 2.5f
-                drawSphere(pos[0], pos[1], pos[2], radius, body.color)
+                drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN)
                 if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
                 body.moons.forEachIndexed { index, moonName ->
                     val moonPos = moonPosition(body, index, pos)
                     val moonRadius = maxOf(0.012f, radius * 0.105f)
-                    drawSphere(moonPos[0], moonPos[1], moonPos[2], moonRadius, android.graphics.Color.rgb(185, 195, 210))
+                    val moonTexture = if (focusMoonName == moonName) activeMoonTexture else 0
+                    drawSphere(moonPos[0], moonPos[1], moonPos[2], moonRadius, android.graphics.Color.rgb(185, 195, 210), moonTexture)
                     projectHit(moonPos, visibleMoonTargets, SolarSceneMoonHit(body, moonName))
                 }
             }
@@ -223,14 +260,79 @@ class SolarSystemGlView @JvmOverloads constructor(
             return floatArrayOf(rx, sin(a * 0.7f) * 0.035f, rz)
         }
 
-        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int) {
+        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false) {
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, x, y, z)
             Matrix.scaleM(model, 0, radius, radius, radius)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
             GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, 1f)
+            GLES20.glUniform1f(useTextureHandle, if (textureId != 0) 1f else 0f)
+            GLES20.glUniform1f(emissiveHandle, if (emissive) 1f else 0f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+        }
+
+        private fun loadPlanetTextures() {
+            val resources = intArrayOf(
+                R.raw.tex_sun, R.raw.tex_mercury, R.raw.tex_venus, R.raw.tex_earth,
+                R.raw.tex_mars, R.raw.tex_jupiter, R.raw.tex_saturn, R.raw.tex_uranus,
+                R.raw.tex_neptune
+            )
+            resources.forEachIndexed { index, resourceId ->
+                planetTextures[index] = loadTexture(resourceId, 2)
+            }
+        }
+
+        private fun moonTextureFor(name: String?): Int {
+            if (name == null) {
+                if (selectedMoonTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(selectedMoonTextureId), 0)
+                selectedMoonTextureId = 0
+                selectedMoonTextureName = null
+                return 0
+            }
+            if (selectedMoonTextureName == name) return selectedMoonTextureId
+            if (selectedMoonTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(selectedMoonTextureId), 0)
+            selectedMoonTextureName = name
+            val resourceId = when (name.lowercase()) {
+                "moon" -> R.raw.tex_moon
+                "phobos" -> R.raw.tex_phobos
+                "deimos" -> R.raw.tex_deimos
+                "io" -> R.raw.tex_io
+                "europa" -> R.raw.tex_europa
+                "ganymede" -> R.raw.tex_ganymede
+                "callisto" -> R.raw.tex_callisto
+                "titan" -> R.raw.tex_titan
+                "triton" -> R.raw.tex_triton
+                else -> 0
+            }
+            selectedMoonTextureId = if (resourceId != 0) loadTexture(resourceId, 4) else 0
+            return selectedMoonTextureId
+        }
+
+        private fun loadTexture(resourceId: Int, sampleSize: Int): Int {
+            val options = BitmapFactory.Options().apply {
+                inScaled = false
+                inSampleSize = sampleSize
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            val bitmap = runCatching { BitmapFactory.decodeResource(appContext.resources, resourceId, options) }.getOrNull() ?: return 0
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            if (ids[0] == 0) {
+                bitmap.recycle()
+                return 0
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+            bitmap.recycle()
+            return ids[0]
         }
 
         private fun drawOrbit(radius: Float, yawRad: Float) {
@@ -247,31 +349,63 @@ class SolarSystemGlView @JvmOverloads constructor(
         }
 
         private fun drawSaturnRing(x: Float, y: Float, z: Float, r: Float) {
-            val vertices = FloatArray(120 * 3)
-            for (i in 0 until 120) {
-                val a = i * (Math.PI * 2.0 / 120.0).toFloat()
-                vertices[i * 3] = x + cos(a) * r * 1.8f
-                vertices[i * 3 + 1] = y + sin(a) * r * 0.30f
-                vertices[i * 3 + 2] = z + sin(a) * r * 0.55f
+            val segments = 120
+            val vertices = FloatArray((segments + 1) * 2 * 3)
+            val uvs = FloatArray((segments + 1) * 2 * 2)
+            for (i in 0..segments) {
+                val a = i * (Math.PI * 2.0 / segments).toFloat()
+                for (layer in 0..1) {
+                    val radial = if (layer == 0) 1.30f else 2.45f
+                    val index = (i * 2 + layer)
+                    vertices[index * 3] = x + cos(a) * r * radial
+                    vertices[index * 3 + 1] = y + sin(a) * r * radial * 0.18f
+                    vertices[index * 3 + 2] = z + sin(a) * r * radial * 0.72f
+                    uvs[index * 2] = i.toFloat() / segments
+                    uvs[index * 2 + 1] = layer.toFloat()
+                }
             }
-            drawLineLoop(vertices, android.graphics.Color.rgb(190, 165, 115), 0.95f)
+            val vertexBuffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            vertexBuffer.put(vertices).position(0)
+            val uvBuffer = ByteBuffer.allocateDirect(uvs.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            uvBuffer.put(uvs).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, vertexBuffer)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, uvBuffer)
+            Matrix.setIdentityM(model, 0)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glUniform4f(colorHandle, 1f, 1f, 1f, 1f)
+            GLES20.glUniform1f(useTextureHandle, if (saturnRingTexture != 0) 1f else 0f)
+            GLES20.glUniform1f(emissiveHandle, 0f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, saturnRingTexture)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, (segments + 1) * 2)
+            sphere.position(0); sphereUv.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
         private fun drawLineLoop(vertices: FloatArray, color: Int, alpha: Float) {
             val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buffer.put(vertices).position(0)
             GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+            GLES20.glDisableVertexAttribArray(uvHandle)
+            GLES20.glUniform1f(useTextureHandle, 0f)
+            GLES20.glUniform1f(emissiveHandle, 0f)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
             Matrix.setIdentityM(model, 0)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
             GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, alpha)
             GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, vertices.size / 3)
-            sphere.position(0)
+            sphere.position(0); sphereUv.position(0)
             GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glEnableVertexAttribArray(uvHandle)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
-        private fun makeSphere(slices: Int, stacks: Int): FloatArray {
+        private fun makeSphere(slices: Int, stacks: Int): Pair<FloatArray, FloatArray> {
             val out = ArrayList<Float>()
+            val uvOut = ArrayList<Float>()
             for (stack in 0 until stacks) {
                 val lat0 = Math.PI * (-0.5 + stack.toDouble() / stacks)
                 val lat1 = Math.PI * (-0.5 + (stack + 1).toDouble() / stacks)
@@ -282,10 +416,21 @@ class SolarSystemGlView @JvmOverloads constructor(
                     val p1 = spherePoint(lat1, lon0)
                     val p2 = spherePoint(lat1, lon1)
                     val p3 = spherePoint(lat0, lon1)
-                    listOf(p0, p1, p2, p0, p2, p3).forEach { out.addAll(it.toList()) }
+                    val vertices = listOf(
+                        p0 to floatArrayOf(slice.toFloat() / slices, 1f - stack.toFloat() / stacks),
+                        p1 to floatArrayOf(slice.toFloat() / slices, 1f - (stack + 1).toFloat() / stacks),
+                        p2 to floatArrayOf((slice + 1).toFloat() / slices, 1f - (stack + 1).toFloat() / stacks),
+                        p0 to floatArrayOf(slice.toFloat() / slices, 1f - stack.toFloat() / stacks),
+                        p2 to floatArrayOf((slice + 1).toFloat() / slices, 1f - (stack + 1).toFloat() / stacks),
+                        p3 to floatArrayOf((slice + 1).toFloat() / slices, 1f - stack.toFloat() / stacks)
+                    )
+                    vertices.forEach { (position, uv) ->
+                        out.addAll(position.toList())
+                        uvOut.addAll(uv.toList())
+                    }
                 }
             }
-            return out.toFloatArray()
+            return out.toFloatArray() to uvOut.toFloatArray()
         }
 
         private fun spherePoint(lat: Double, lon: Double) = floatArrayOf(
