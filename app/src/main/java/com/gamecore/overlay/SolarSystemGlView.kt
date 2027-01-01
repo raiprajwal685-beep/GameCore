@@ -127,11 +127,12 @@ class SolarSystemGlView @JvmOverloads constructor(
                 varying vec3 vNormal;
                 varying vec2 vUv;
                 void main() {
-                    vec3 mapped = texture2D(uTexture, vUv).rgb;
-                    vec3 base = mix(uColor.rgb, mapped, uUseTexture);
+                    vec4 texel = texture2D(uTexture, vUv);
+                    vec3 base = mix(uColor.rgb, texel.rgb, uUseTexture);
+                    float alpha = mix(uColor.a, texel.a, uUseTexture);
                     float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
                     float shade = mix(0.20 + diffuse * 0.80, 1.0, uEmissive);
-                    gl_FragColor = vec4(base * shade, uColor.a);
+                    gl_FragColor = vec4(base * shade, alpha);
                 }
             """.trimIndent()
             program = linkProgram(vertex, fragment)
@@ -149,8 +150,6 @@ class SolarSystemGlView @JvmOverloads constructor(
             sphere.put(mesh.first).position(0)
             sphereUv = ByteBuffer.allocateDirect(mesh.second.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             sphereUv.put(mesh.second).position(0)
-            GLES20.glEnable(GLES20.GL_TEXTURE_2D)
-            GLES20.glUniform1i(textureHandle, 0)
             loadPlanetTextures()
             saturnRingTexture = loadTexture(R.raw.tex_saturn_ring, 2)
         }
