@@ -2141,10 +2141,17 @@ class GameOverlayService : Service() {
     private fun buildSolar() {
         val glScene = SolarSystemGlView(this)
         val solar = SolarSystemView(this)
-        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress ->
-            glScene.updateCamera(yaw, pitch, zoom, focus, progress)
+        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress, focusMoon ->
+            glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon)
         }
-        glScene.updateCamera(0f, 0.82f, 1f, null, 0f)
+        solar.onSceneTap = { x, y ->
+            val hit = glScene.hitTestMoon(x, y)
+            if (hit != null) {
+                solar.openMoonFromScene(hit.body, hit.moonName)
+                true
+            } else false
+        }
+        glScene.updateCamera(0f, 0f, 1f, null, 0f)
         solar.contentDescription = "Solar System overlay. Drag to rotate, pinch to zoom. Tap a planet to fly toward it."
         solar.onToolTapped = { solarTool ->
             when (solarTool) {
