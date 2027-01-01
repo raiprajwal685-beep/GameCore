@@ -238,9 +238,9 @@ class SolarSystemView @JvmOverloads constructor(
             val dy = y - cy
             val rotatedX = dx * cos(yaw).toFloat() - dy * sin(yaw).toFloat()
             val rotatedY = (dx * sin(yaw).toFloat() + dy * cos(yaw).toFloat()) * cameraPitch
-            bodyCenters[i][0] = cx + rotatedX
-            bodyCenters[i][1] = cy + rotatedY
-            bodyRadii[i] = radius * maxOf(1f, cameraPitch)
+            bodyCenters[i][0] = cx + rotatedX * cameraZoom
+            bodyCenters[i][1] = cy + rotatedY * cameraZoom
+            bodyRadii[i] = radius * cameraZoom * maxOf(1f, cameraPitch)
 
             if (body == SolarBody.SUN) sunHitRadius = radius * 1.6f
         }
