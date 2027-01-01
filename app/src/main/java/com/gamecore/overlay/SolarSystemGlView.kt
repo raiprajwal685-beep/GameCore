@@ -131,7 +131,8 @@ class SolarSystemGlView @JvmOverloads constructor(
                     vec3 base = mix(uColor.rgb, texel.rgb, uUseTexture);
                     float alpha = mix(uColor.a, texel.a, uUseTexture);
                     float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
-                    float shade = mix(0.20 + diffuse * 0.80, 1.0, uEmissive);
+                    // Sun is the only directional light: the unlit hemisphere stays in shadow.
+                    float shade = mix(0.055 + diffuse * 0.945, 1.0, uEmissive);
                     gl_FragColor = vec4(base * shade, alpha);
                 }
             """.trimIndent()
@@ -200,7 +201,6 @@ class SolarSystemGlView @JvmOverloads constructor(
             sphereUv.position(0)
             GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
             GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
-            GLES20.glUniform3f(lightHandle, -0.6f, 0.8f, 1.0f)
 
             val maxOrbit = 1.55f
             // Orbital paths are real 3D ellipses.
@@ -265,6 +265,8 @@ class SolarSystemGlView @JvmOverloads constructor(
             Matrix.scaleM(model, 0, radius, radius, radius)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            val lightLength = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
+            GLES20.glUniform3f(lightHandle, -x / lightLength, -y / lightLength, -z / lightLength)
             GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, 1f)
             GLES20.glUniform1f(useTextureHandle, if (textureId != 0) 1f else 0f)
             GLES20.glUniform1f(emissiveHandle, if (emissive) 1f else 0f)
