@@ -37,7 +37,8 @@ class SolarSystemView @JvmOverloads constructor(
     var onPlanetTapped: ((SolarBody) -> Unit)? = null
     var onBackFromZoom: (() -> Unit)? = null
     var onToolTapped: ((SolarTool) -> Unit)? = null
-    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float) -> Unit)? = null
+    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?) -> Unit)? = null
+    var onSceneTap: ((Float, Float) -> Boolean)? = null
 
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
@@ -137,7 +138,7 @@ class SolarSystemView @JvmOverloads constructor(
     private var backHitRect = RectF()
     private var sunHitRadius = 0f
     private var cameraYaw = 0f
-    private var cameraPitch = 0.82f
+    private var cameraPitch = 0f
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var cameraDragging = false
@@ -174,6 +175,14 @@ class SolarSystemView @JvmOverloads constructor(
     fun zoomOut() {
         if (zoomedBody == null) return
         animateZoom(false)
+    }
+
+    fun openMoonFromScene(body: SolarBody, moonName: String) {
+        zoomedBody = body
+        selectedMoon = moonName
+        showingMoons = false
+        if (zoomProgress == 0f) animateZoom(true) else notifyScene()
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -237,7 +246,8 @@ class SolarSystemView @JvmOverloads constructor(
             val dx = x - cx
             val dy = y - cy
             val rotatedX = dx * cos(yaw).toFloat() - dy * sin(yaw).toFloat()
-            val rotatedY = (dx * sin(yaw).toFloat() + dy * cos(yaw).toFloat()) * cameraPitch
+            val pitch = Math.toRadians(cameraPitch.toDouble()).toFloat()
+            val rotatedY = (dx * sin(yaw).toFloat() + dy * cos(yaw).toFloat()) * cos(pitch)
             bodyCenters[i][0] = cx + rotatedX * cameraZoom
             bodyCenters[i][1] = cy + rotatedY * cameraZoom
             bodyRadii[i] = radius * cameraZoom * maxOf(1f, cameraPitch)
@@ -427,10 +437,10 @@ class SolarSystemView @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 val dy = event.y - lastTouchY
-                if (zoomedBody == null && !scaleDetector.isInProgress && !scalingCamera && (cameraDragging || hypot(dx, dy) > dp(4f))) {
+                if (!scaleDetector.isInProgress && !scalingCamera && (cameraDragging || hypot(dx, dy) > dp(4f))) {
                     cameraDragging = true
-                    cameraYaw = (cameraYaw + dx * 0.42f) % 360f
-                    cameraPitch = (cameraPitch - dy * 0.0035f).coerceIn(0.48f, 1.12f)
+                    cameraYaw = (cameraYaw + dx * 0.42f + 360f) % 360f
+                    cameraPitch = (cameraPitch - dy * 0.42f + 360f) % 360f
                     notifyScene()
                     invalidate()
                 }
@@ -485,7 +495,10 @@ class SolarSystemView @JvmOverloads constructor(
                 invalidate()
                 return true
             }
-            if (selectedMoon != null) return true
+            if (selectedMoon != null) {
+                if (onSceneTap?.invoke(x, y) == true) return true
+                return true
+            }
             if (showingMoons) {
                 for (i in moonHitRects.indices) if (moonHitRects[i].contains(x, y)) {
                     playTap(); selectedMoon = moonHitIds[i]; invalidate(); return true
@@ -495,6 +508,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (moonBackHitRect.contains(x, y)) {
                 playTap(); showingMoons = true; invalidate(); return true
             }
+            if (onSceneTap?.invoke(x, y) == true) return true
             for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
                 playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
             }
@@ -536,7 +550,7 @@ class SolarSystemView @JvmOverloads constructor(
     }
 
     private fun notifyScene() {
-        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress)
+        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon)
     }
 
     private fun animateZoom(zoomIn: Boolean) {
