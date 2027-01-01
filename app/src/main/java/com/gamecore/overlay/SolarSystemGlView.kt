@@ -179,22 +179,40 @@ class SolarSystemGlView @JvmOverloads constructor(
         }
 
         private fun drawOrbit(radius: Float, yawRad: Float) {
-            // Draw a low-poly orbit using tiny spheres; stable on GLES 2 without line-width assumptions.
-            for (i in 0 until 96 step 3) {
+            val vertices = FloatArray(96 * 3)
+            for (i in 0 until 96) {
                 val a = i * (Math.PI * 2.0 / 96.0).toFloat()
                 val x = cos(a) * radius
                 val z = sin(a) * radius
-                val rx = x * cos(yawRad) - z * sin(yawRad)
-                val rz = x * sin(yawRad) + z * cos(yawRad)
-                drawSphere(rx, 0f, rz, 0.006f, android.graphics.Color.rgb(38, 62, 88))
+                vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad)
+                vertices[i * 3 + 1] = 0f
+                vertices[i * 3 + 2] = x * sin(yawRad) + z * cos(yawRad)
             }
+            drawLineLoop(vertices, android.graphics.Color.rgb(38, 62, 88), 0.58f)
         }
 
         private fun drawSaturnRing(x: Float, y: Float, z: Float, r: Float) {
-            for (i in 0 until 120 step 2) {
+            val vertices = FloatArray(120 * 3)
+            for (i in 0 until 120) {
                 val a = i * (Math.PI * 2.0 / 120.0).toFloat()
-                drawSphere(x + cos(a) * r * 1.8f, y + sin(a) * r * 0.30f, z + sin(a) * r * 0.55f, r * 0.045f, android.graphics.Color.rgb(190, 165, 115))
+                vertices[i * 3] = x + cos(a) * r * 1.8f
+                vertices[i * 3 + 1] = y + sin(a) * r * 0.30f
+                vertices[i * 3 + 2] = z + sin(a) * r * 0.55f
             }
+            drawLineLoop(vertices, android.graphics.Color.rgb(190, 165, 115), 0.95f)
+        }
+
+        private fun drawLineLoop(vertices: FloatArray, color: Int, alpha: Float) {
+            val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(vertices).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+            Matrix.setIdentityM(model, 0)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, alpha)
+            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, vertices.size / 3)
+            sphere.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
         }
 
         private fun makeSphere(slices: Int, stacks: Int): FloatArray {
