@@ -740,9 +740,6 @@ enum class SolarBody(
     val tools: List<SolarTool>,
     val moons: List<String> = emptyList()
 ) {
-    // Real mean diameters are retained as data; fourth-root scaling compresses the
-    // Sun/planet ratio so every body remains visible on a phone display.
-    val size: Float get() = 0.06f * Math.pow((diameterKm / 12742f).toDouble(), 0.25).toFloat()
     SUN(
         "Sun", 0f, 1392700f, 0f,
         Color.rgb(255, 200, 60),
@@ -793,7 +790,11 @@ enum class SolarBody(
         Color.rgb(70, 100, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
-    )
+    );
+
+    // Real mean diameters are retained as data; fourth-root scaling compresses the
+    // Sun/planet ratio so every body remains visible on a phone display.
+    val size: Float get() = 0.06f * Math.pow((diameterKm / 12742f).toDouble(), 0.25).toFloat()
 }
 
 enum class SolarTool(val label: String) {
