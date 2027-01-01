@@ -148,8 +148,10 @@ class SolarSystemGlView @JvmOverloads constructor(
             val cameraX = target[0] + sin(yawRad) * horizontal
             val cameraY = target[1] + sin(pitchRad) * distance
             val cameraZ = target[2] + kotlin.math.cos(yawRad) * horizontal
-            val up = if (kotlin.math.cos(pitchRad) >= 0f) 1f else -1f
-            Matrix.setLookAtM(view, 0, cameraX, cameraY, cameraZ, target[0], target[1], target[2], 0f, up, 0f)
+            val upX = -sin(yawRad) * sin(pitchRad)
+            val upY = kotlin.math.cos(pitchRad)
+            val upZ = -kotlin.math.cos(yawRad) * sin(pitchRad)
+            Matrix.setLookAtM(view, 0, cameraX, cameraY, cameraZ, target[0], target[1], target[2], upX, upY, upZ)
             Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
             val visibleMoonTargets = ArrayList<Triple<Float, Float, SolarSceneMoonHit>>()
 
