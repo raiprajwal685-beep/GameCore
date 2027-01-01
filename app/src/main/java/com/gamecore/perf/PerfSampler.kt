@@ -73,6 +73,15 @@ class PerfSampler {
         val argument = packageName?.takeIf { PerfCommands.argv(PerfCommands.DIAG, it) != null }.orEmpty()
         val front = foregroundPackage()
         out.appendLine("app in front (from the system dumps): ${front ?: "not readable"}")
+        out.appendLine("######## hardware check: what the clocks and screen read right now ########")
+        val hardware = hardwareCheck()
+        out.appendLine(
+            if (hardware.ok) {
+                HardwareCheck.plainText(HardwareCheck.lines(HardwareCheck.parse(hardware.text), null, emptyList(), null, last?.gpuMhz, null))
+            } else {
+                "hardware check failed: ${hardware.text}"
+            }
+        )
         val identities = ArrayList<String>()
         identities.add(via)
         if (via == "Shizuku" && rootGranted()) identities.add("root")
@@ -82,6 +91,21 @@ class PerfSampler {
             out.appendLine(if (reply.ok) reply.text.trim() else "report script failed: ${reply.text}")
         }
         return out.toString().take(MAX_REPORT_CHARS)
+    }
+
+    /**
+     * One read-only look at every CPU cluster's and the GPU's clocks and the screen's refresh
+     * settings ([PerfCommands.HW_CHECK]), through root when it was granted (it sees the most), else
+     * Shizuku. Not ok when neither is available. Blocking: call from the same worker as [sample].
+     */
+    fun hardwareCheck(): PerfCommands.Result {
+        val via = choosePath()
+        if (via != path) {
+            engine.reset()
+            path = via
+        }
+        if (via == null) return PerfCommands.Result(false, NEEDS_ACCESS)
+        return probe(PerfCommands.HW_CHECK, "")
     }
 
     /**
@@ -151,7 +175,7 @@ class PerfSampler {
         val via = path ?: return PerfCommands.Result(false, NEEDS_ACCESS)
         // CPU and GPU files: root sees more than the shell identity, so use it when it was granted
         // and fall back to Shizuku when it does not answer.
-        if (via == "Shizuku" && probeId == PerfCommands.CPU_GPU && rootGranted()) {
+        if (via == "Shizuku" && (probeId == PerfCommands.CPU_GPU || probeId == PerfCommands.HW_CHECK) && rootGranted()) {
             val viaRoot = PerfCommands.run(probeId, argument, asRoot = true)
             if (viaRoot.ok) return viaRoot
         }
