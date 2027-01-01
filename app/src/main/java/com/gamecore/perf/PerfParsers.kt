@@ -67,6 +67,9 @@ data class FrameStats(
 /** A GPU reading. Load is a percentage; the clock is only used when the phone has no load file. */
 data class GpuReading(val percent: Int?, val mhz: Int?, val maxMhz: Int?)
 
+/** One layer's frame count since SurfaceFlinger started keeping time statistics. */
+data class LayerFrames(val layerName: String, val packageName: String?, val totalFrames: Long)
+
 data class CpuTimes(val total: Long, val idle: Long)
 
 data class CpuLoad(val overallPercent: Int, val busiestCorePercent: Int)
@@ -101,8 +104,38 @@ object PerfParsers {
         GpuNode("/sys/module/ged/parameters/gpu_loading", GpuKind.PERCENT),
         GpuNode("/sys/class/devfreq/*gpu*/load", GpuKind.PERCENT),
         GpuNode("/sys/class/devfreq/*mali*/load", GpuKind.PERCENT),
-        GpuNode("/sys/class/devfreq/*kgsl*/gpu_load", GpuKind.PERCENT)
+        GpuNode("/sys/class/devfreq/*kgsl*/gpu_load", GpuKind.PERCENT),
+        GpuNode("/proc/mali/utilization", GpuKind.PERCENT),
+        GpuNode("/proc/mtk_mali/utilization", GpuKind.PERCENT)
     )
+
+    /**
+     * Folders the GPU file scan looks in when none of [gpuNodes] gave a load. The scan reads only
+     * files whose name is in [gpuScanNames]; a "*" stands for any one folder name.
+     */
+    val gpuScanFolders: List<String> = listOf(
+        "/sys/class/kgsl/kgsl-3d0", "/sys/class/kgsl/kgsl-3d0/devfreq", "/sys/kernel/ged/hal", "/sys/kernel/gpu",
+        "/sys/module/ged/parameters", "/proc/mali", "/proc/mtk_mali", "/sys/class/misc/mali0/device",
+        "/sys/devices/platform/*mali*", "/sys/devices/platform/soc/*mali*", "/sys/devices/platform/*gpu*",
+        "/sys/class/devfreq/*gpu*", "/sys/class/devfreq/*mali*", "/sys/class/devfreq/*kgsl*"
+    )
+
+    /** The only file names the scan treats as a GPU load. Names such as "*_threshold" or "*_interval" are not on it. */
+    val gpuScanNames: List<String> = listOf(
+        "utilization", "utilisation", "gpu_utilization", "gpu_utilisation", "gpu_busy", "gpu_busy_percentage",
+        "busy_percentage", "gpu_load", "gpu_loading", "load", "loading", "gpubusy", "gpu_activity"
+    )
+
+    private val scanFolderPatterns: List<Regex> by lazy {
+        gpuScanFolders.map { folder -> Regex(folder.split("*").joinToString("[^/]*") { Regex.escape(it) }) }
+    }
+
+    private fun scanPathOk(path: String): Boolean {
+        val name = path.substringAfterLast('/')
+        if (name !in gpuScanNames) return false
+        val folder = path.substringBeforeLast('/', "")
+        return scanFolderPatterns.any { it.matches(folder) }
+    }
 
     /** Where a phone may publish the current GPU clock (the unit differs, see [toMhz]). */
     val gpuClockFiles: List<String> = listOf(
@@ -259,6 +292,48 @@ object PerfParsers {
         return match.groupValues[2].toLongOrNull(16)
     }
 
+    /**
+     * Reads the layer blocks of `dumpsys SurfaceFlinger --timestats -dump`, which repeat
+     * `layerName = ...`, `packageName = ...`, `totalFrames = N`. A `totalFrames` before the first
+     * layer is the whole-screen figure and is skipped. The format is the one AOSP prints but has
+     * not been confirmed on every phone; text that does not look like it gives an empty list.
+     */
+    fun parseTimeStats(text: String): List<LayerFrames> {
+        val result = ArrayList<LayerFrames>()
+        var name: String? = null
+        var pkg: String? = null
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            val eq = line.indexOf('=')
+            if (eq <= 0 || line.length > 400) continue
+            val key = line.substring(0, eq).trim()
+            val value = line.substring(eq + 1).trim()
+            when (key) {
+                "layerName" -> {
+                    name = value.takeIf { it.isNotEmpty() }
+                    pkg = null
+                }
+                "packageName" -> if (name != null) pkg = value.takeIf { it.isNotEmpty() }
+                "totalFrames" -> {
+                    val layerName = name
+                    val frames = value.toLongOrNull()
+                    if (layerName != null && frames != null && frames >= 0L) result.add(LayerFrames(layerName, pkg, frames))
+                    name = null
+                    pkg = null
+                }
+            }
+        }
+        return result
+    }
+
+    /** True when a time-statistics layer is one of [packageName]'s own surfaces. */
+    fun layerBelongsTo(layer: LayerFrames, packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        if (layer.packageName == packageName) return true
+        val own = Regex("(^|[^A-Za-z0-9_.])" + Regex.escape(packageName) + "/")
+        return own.containsMatchIn(layer.layerName)
+    }
+
     // CPU load -------------------------------------------------------------------------------------
 
     /** Reads `/proc/stat` lines of the form "cpu ..." and "cpuN ...". Keys are "cpu", "cpu0", ... */
@@ -320,7 +395,7 @@ object PerfParsers {
             if (line.startsWith("@@")) {
                 close()
                 val head = line.substringBefore(' ')
-                if (head == "@@gpu" || head == "@@gpuclk" || head == "@@gpumax") {
+                if (head == "@@gpu" || head == "@@gpuclk" || head == "@@gpumax" || head == "@@gpuscan") {
                     tag = head
                     path = line.substringAfter(' ', "").trim()
                 }
@@ -343,6 +418,13 @@ object PerfParsers {
                 GpuKind.PERCENT -> parsePercent(section.body)
                 GpuKind.BUSY_OVER_TOTAL -> parseBusyOverTotal(section.body)
             }
+            if (value != null) return value
+        }
+        // None of the fixed files had a load: the folder scan, for a file this list does not know.
+        for (section in gpuSections(output)) {
+            if (section.tag != "@@gpuscan" || !scanPathOk(section.path)) continue
+            val value = if (section.path.substringAfterLast('/') == "gpubusy") parseBusyOverTotal(section.body)
+            else parsePercent(section.body)
             if (value != null) return value
         }
         return null
@@ -395,7 +477,10 @@ object PerfParsers {
     private fun parsePercent(body: String): Int? {
         val line = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
         // A plain number, or "name: number" / "name=number". Anything fancier is not guessed at.
-        val match = Regex("^(?:[A-Za-z_][A-Za-z0-9_ ]*[:=]\\s*)?(\\d{1,3})(?:\\.\\d+)?\\s*%?(?:\\s|$)").find(line) ?: return null
+        val match = Regex("^(?:[A-Za-z_][A-Za-z0-9_ ]*[:=]\\s*)?(\\d{1,3})(?:\\.\\d+)?\\s*%?(?:\\s|$)").find(line)
+            // Mali's own form: "gpu/cljs0/cljs1=14/9/5", the first figure being the overall load.
+            ?: Regex("^[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*=\\s*(\\d{1,3})(?:/|\\s|$)").find(line)
+            ?: return null
         val value = match.groupValues[1].toIntOrNull() ?: return null
         return if (value in 0..100) value else null
     }

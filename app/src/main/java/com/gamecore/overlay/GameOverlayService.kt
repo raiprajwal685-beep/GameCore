@@ -10,15 +10,19 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -26,6 +30,7 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -42,6 +47,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -52,6 +58,7 @@ import com.gamecore.booster.PingProbe
 import com.gamecore.capture.CaptureActivity
 import com.gamecore.capture.ScreenRecorderService
 import com.gamecore.data.local.ManualClassificationStore
+import com.gamecore.R
 import com.gamecore.data.models.AppCategory
 import com.gamecore.perf.PerfCommands
 import com.gamecore.perf.PerfReading
@@ -201,9 +208,6 @@ class GameOverlayService : Service() {
         LOCK_HUD("Lock readout", "Lock", OverlayIcons.LOCK, false),
         REPORT("Readout report", "Report", OverlayIcons.REPORT, false)
     }
-
-    /** The six tools the Compact, X Mode and Nostalgia layouts have room for. Core shows them all. */
-    private val classicTools = listOf(Tool.SCREENSHOT, Tool.RECORD, Tool.TIMER, Tool.COUNTER, Tool.STOPWATCH, Tool.BOOST)
 
     private enum class Toggle(val label: String, val short: String, val icon: String) {
         DND("Do not disturb", "DND", OverlayIcons.DND),
@@ -457,6 +461,9 @@ class GameOverlayService : Service() {
         sweeper?.cancel()
         sweeper = null
         picker = null
+        pickerRefreshFrom = -1
+        pickerAccentFrom = -1
+        frameNeon = null
     }
 
     private fun addWindow(
@@ -470,9 +477,12 @@ class GameOverlayService : Service() {
         watchOutside: Boolean = false,
         fullWidth: Boolean = false,
         passThrough: Boolean = false,
+        accelerated: Boolean = false,
         touch: ((WindowManager.LayoutParams) -> View.OnTouchListener)? = null
     ) {
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        // Drawing the animated neon picture on the GPU keeps it cheap; the other windows stay as they were.
+        if (accelerated) flags = flags or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         if (fullHeight || fullWidth) flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         // A pass-through window is only looked at: every touch goes on to the game underneath.
         if (passThrough) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -1099,18 +1109,52 @@ class GameOverlayService : Service() {
         perfWorker.execute {
             val text = runCatching { perfSampler.report(game, last) }
                 .getOrElse { "Report failed: ${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+            val savedAs = saveReportFile(text)
             handler.post {
                 if (destroyed) return@post
                 val copied = runCatching {
                     (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("GameCore readout report", text))
                 }.isSuccess
+                val lines = text.lines().size
                 toast(
-                    if (copied) "Report copied (${text.lines().size} lines). Paste it in the chat."
-                    else "Could not copy the report to the clipboard."
+                    when {
+                        savedAs != null && copied -> "Report saved in Downloads as $savedAs and copied ($lines lines). Attach the file or paste it in the chat."
+                        savedAs != null -> "Report saved in Downloads as $savedAs ($lines lines). Attach it in the chat."
+                        copied -> "Report copied ($lines lines). Paste it in the chat."
+                        else -> "Could not save or copy the report."
+                    },
+                    long = true
                 )
             }
         }
+    }
+
+    /**
+     * Writes the report to a text file in Downloads so it can be attached to a chat. Android 10 and
+     * later let an app add a file there without any permission. Returns the file name, or null.
+     */
+    private fun saveReportFile(text: String): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val stamp = java.text.SimpleDateFormat("HHmmss", Locale.US).format(java.util.Date())
+            val name = "GameCore-readout-$stamp.txt"
+            val values = ContentValues()
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name)
+            values.put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            values.put(MediaStore.Downloads.IS_PENDING, 1)
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                null
+            } else {
+                val written = contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                if (written) name else null
+            }
+        }.getOrNull()
     }
 
     private fun toggleHudLock() {
@@ -1277,6 +1321,7 @@ class GameOverlayService : Service() {
     }
 
     private fun celebrateMode(mode: GameMode) {
+        frameFlare = true
         morphAccent(modeTone(mode))
         modeCards[mode]?.pulse()
         sweepBands()
@@ -1355,6 +1400,9 @@ class GameOverlayService : Service() {
     // Performance mode ------------------------------------------------------------------------
 
     private var picker: View? = null
+    /** How many refreshers and accent callbacks existed before the open popup built its own; -1 when none. */
+    private var pickerRefreshFrom = -1
+    private var pickerAccentFrom = -1
 
     /** Energy Rail: which flyout is open, 0 none, 1 the tools beside the left rail, 2 the levels beside the right one. */
     private var railFlyout = 0
@@ -1478,6 +1526,16 @@ class GameOverlayService : Service() {
         picker = null
         runCatching { windows.removeView(view) }
         roots.remove(view)
+        // A popup that registered live readouts (the Toolbox) drops them with itself, so they
+        // do not pile up every time it opens.
+        if (pickerRefreshFrom in 0..refreshers.size) {
+            while (refreshers.size > pickerRefreshFrom) refreshers.removeAt(refreshers.size - 1)
+        }
+        if (pickerAccentFrom in 0..accentViews.size) {
+            while (accentViews.size > pickerAccentFrom) accentViews.removeAt(accentViews.size - 1)
+        }
+        pickerRefreshFrom = -1
+        pickerAccentFrom = -1
     }
 
     /** Small centred list of the six modes. Tapping a row applies it, tapping outside closes it. */
@@ -1823,8 +1881,8 @@ class GameOverlayService : Service() {
         return button
     }
 
-    private fun toolButton(tool: Tool): CircleIconButton {
-        val button = CircleIconButton(this, tool.icon, tool.label, 44)
+    private fun toolButton(tool: Tool, size: Int = 44): CircleIconButton {
+        val button = CircleIconButton(this, tool.icon, tool.label, size)
         button.setOnClickListener { onTool(tool) }
         button.setOnLongClickListener { onToolHold(tool) }
         themed {
@@ -1835,6 +1893,99 @@ class GameOverlayService : Service() {
             }
         }
         return button
+    }
+
+    /** Opens the Toolbox: every tool, the switches, volume, brightness and the live numbers. */
+    private fun toolboxButton(size: Int): CircleIconButton {
+        val button = CircleIconButton(this, OverlayIcons.GRID, "All tools, switches and sliders", size)
+        button.setOnClickListener { showToolbox() }
+        themed { button.primary() }
+        return button
+    }
+
+    /**
+     * Every layout can reach everything through this one window: all the tools, the three switches,
+     * volume, brightness and the live numbers, in a card that scrolls when it does not fit.
+     * Screenshot and Record tuck the overlay away first, as they do anywhere else.
+     */
+    private fun showToolbox() {
+        if (picker != null) {
+            dismissPicker()
+            return
+        }
+        val metrics = resources.displayMetrics
+        val screenH = (metrics.heightPixels / metrics.density).toInt()
+        val w = TOOLBOX_W
+        val h = minOf(TOOLBOX_H, screenH - 24).coerceAtLeast(200)
+        val refreshFrom = refreshers.size
+        val accentFrom = accentViews.size
+
+        val card = glassCard(w, h)
+        card.put(tv("ALL TOOLS", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 14, 110, 16)
+        val modeButton = modeChip(130, 26, 9.5f)
+        // The chip normally opens the mode list; here it must close this window first.
+        modeButton.setOnClickListener {
+            dismissPicker()
+            showModePicker()
+        }
+        card.put(modeButton, 178, 9, 130, 26)
+        val close = CircleIconButton(this, OverlayIcons.CLOSE, "Close the toolbox", 28)
+        close.setOnClickListener { dismissPicker() }
+        card.put(close, w - 40, 8, 28, 28)
+
+        val tools = Tool.entries
+        val toolRows = (tools.size + 3) / 4
+        val tileW = 82
+        val tileH = 58
+        val gap = 6
+        val left = (w - (4 * tileW + 3 * gap)) / 2
+        var y = 2
+        val body = fixedFrame(w, 0)
+        body.put(tv("TOOLS", 10f, Pal.MUTED, true, 0.2f), 16, y, 120, 14)
+        y += 18
+        tools.forEachIndexed { index, tool ->
+            val tile = toolTile(tool, tileW.toFloat(), tileH.toFloat(), 10f)
+            // The timer opens its own list of times, which needs this window out of the way.
+            if (tool == Tool.TIMER) {
+                tile.setOnClickListener {
+                    dismissPicker()
+                    onTool(Tool.TIMER)
+                }
+            }
+            body.put(tile, left + (index % 4) * (tileW + gap), y + (index / 4) * (tileH + gap), tileW, tileH)
+        }
+        y += toolRows * (tileH + gap) + 6
+        body.put(tv("SWITCHES", 10f, Pal.MUTED, true, 0.2f), 16, y, 120, 14)
+        y += 18
+        Toggle.entries.forEachIndexed { index, toggle ->
+            body.put(toggleTile(toggle, tileW.toFloat(), tileH.toFloat(), 10f), left + index * (tileW + gap), y, tileW, tileH)
+        }
+        y += tileH + 12
+        body.put(tv("LEVELS", 10f, Pal.MUTED, true, 0.2f), 16, y, 120, 14)
+        y += 18
+        body.put(levelRow(Level.VOLUME), 16, y, w - 32, 44)
+        y += 48
+        body.put(levelRow(Level.BRIGHTNESS), 16, y, w - 32, 44)
+        y += 56
+        body.put(tv("LIVE", 10f, Pal.MUTED, true, 0.2f), 16, y, 120, 14)
+        y += 18
+        body.put(
+            statsRow(listOf<Pair<String, () -> String>>("FPS" to { fpsText() }, "CPU" to { pct(perf.cpuPercent) }, "GPU" to { gpuText() })),
+            16, y, w - 32, 18
+        )
+        y += 24
+        body.put(
+            statsRow(listOf<Pair<String, () -> String>>("RAM" to { gb(snap.ramUsedGb) }, "TEMP" to { temp(snap.batteryTempC) }, "BAT" to { pct(snap.batteryPercent) })),
+            16, y, w - 32, 18
+        )
+        y += 30
+        // The body is exactly as tall as what was put in it, so the scroll ends where the content does.
+        body.minimumHeight = dp(y)
+        card.put(scrollOf(body), 0, 44, w, h - 44)
+
+        pickerRefreshFrom = refreshFrom
+        pickerAccentFrom = accentFrom
+        showPopup(card)
     }
 
     private fun toolTile(tool: Tool, w: Float = 66f, h: Float = 58f, sp: Float = 10.5f): TileButton {
@@ -1954,17 +2105,48 @@ class GameOverlayService : Service() {
         return (if (savedX >= 0) savedX else defX).coerceIn(0, maxX) to (if (savedY >= 0) savedY else defY).coerceIn(0, maxY)
     }
 
+    // Neon Frame: the neon visor picture over the whole screen ---------------------------------------
+
+    /** The picture is decoded once per service run. Null when it cannot be read; the outline is then drawn from paths. */
+    private var neonArt: Bitmap? = null
+    private var frameNeon: NeonFrameView? = null
+
+    /** Set by a mode change so the rebuilt frame plays its light sweep. */
+    private var frameFlare = false
+
+    private fun neonArtwork(): Bitmap? {
+        neonArt?.let { if (!it.isRecycled) return it }
+        val decoded = runCatching {
+            val options = BitmapFactory.Options()
+            options.inScaled = false
+            BitmapFactory.decodeResource(resources, R.drawable.neon_frame_art, options)
+        }.getOrNull()
+        neonArt = decoded
+        return decoded
+    }
+
+    /**
+     * The picture stretched over the screen (its proportions are those of a 20:9 phone), GPU and CPU
+     * on its two sides and the frame rate in the dome; a compact control strip with the three layout
+     * buttons; and three tools on each lower cyan line, the last one opening the Toolbox.
+     */
     private fun buildFrame() {
         val root = FrameLayout(this)
         root.tag = TAG_FRAME
-        val neon = NeonFrameView(this)
+        val neon = NeonFrameView(this, neonArtwork(), animationsOn())
+        frameNeon = neon
         root.addView(neon, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (frameFlare) {
+            frameFlare = false
+            neon.post { neon.flare() }
+        }
         themed { neon.invalidate() }
         live {
             neon.cpu = fraction(perf.cpuPercent)
             neon.cpuText = pct(perf.cpuPercent)
             neon.gpu = gpuFraction()
             neon.gpuText = gpuText()
+            neon.gpuSub = gpuSub()
             neon.ram = snap.ramUsedFraction
             neon.ramText = gb(snap.ramUsedGb)
             neon.battery = snap.batteryPercent?.let { it / 100f }
@@ -1974,56 +2156,76 @@ class GameOverlayService : Service() {
                 ?: shortWhy(perf.fpsNote)
             neon.invalidate()
         }
-        // The outline only draws: every touch goes through it to the game.
-        addWindow(root, Gravity.TOP or Gravity.START, 0, 0, false, fullHeight = true, fullWidth = true, passThrough = true)
+        // The picture only draws: every touch goes through it to the game. It is drawn on the GPU,
+        // because a full-screen picture redrawn about 30 times a second is too much for the CPU.
+        addWindow(
+            root, Gravity.TOP or Gravity.START, 0, 0, false,
+            fullHeight = true, fullWidth = true, passThrough = true, accelerated = true
+        )
 
         val metrics = resources.displayMetrics
         val spot = savedSpot(
-            KEY_FRAME_X, KEY_FRAME_Y, dp(72), (metrics.heightPixels - dp(FRAME_STRIP_H)) / 2, FRAME_STRIP_W, FRAME_STRIP_H
+            KEY_FRAME_X, KEY_FRAME_Y,
+            (metrics.widthPixels - dp(FRAME_STRIP_W)) / 2, (metrics.heightPixels * 0.135f).roundToInt(), FRAME_STRIP_W, FRAME_STRIP_H
         )
         addWindow(frameStrip(), Gravity.TOP or Gravity.START, spot.first, spot.second, false, touch = { lp ->
             tapOrDrag(lp, KEY_FRAME_X, KEY_FRAME_Y, null)
         })
 
-        // Three compact tools on each lower cyan rail, leaving the FPS dome clear.
-        val groupWidth = dp(96)
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
-        addWindow(frameToolGroup(classicTools.take(3)), Gravity.TOP or Gravity.START,
-            (screenW * 0.285f).roundToInt(), (screenH * 0.905f).roundToInt(), false)
-        addWindow(frameToolGroup(classicTools.drop(3)), Gravity.TOP or Gravity.START,
-            (screenW * 0.715f).roundToInt() - groupWidth, (screenH * 0.905f).roundToInt(), false)
+        // Three tools on each lower cyan line, leaving the FPS dome clear. The picture's lower
+        // interior runs down to about 86% of the screen height, so the groups sit just above that.
+        val groupWidth = dp(FRAME_GROUP_W)
+        val top = (metrics.heightPixels * 0.775f).roundToInt()
+        addWindow(
+            frameToolGroup(listOf(Tool.SCREENSHOT, Tool.RECORD, Tool.TIMER), false), Gravity.TOP or Gravity.START,
+            (metrics.widthPixels * 0.285f).roundToInt(), top, false
+        )
+        addWindow(
+            frameToolGroup(listOf(Tool.COUNTER, Tool.STOPWATCH), true), Gravity.TOP or Gravity.START,
+            (metrics.widthPixels * 0.715f).roundToInt() - groupWidth, top, false
+        )
     }
 
-    /** The only part of the frame that takes touches: mode, frame rate, layout, collapse, close and the tools. */
-    private fun frameStrip(): View {
-        // Compact control dock. The six tools live on the frame's lower cyan rails.
-        val card = glassCard(FRAME_STRIP_W, FRAME_STRIP_H)
-        card.put(modeChip(82, 26, 9f), 6, 7, 82, 26)
-        card.put(layoutStepButton(previous = true), 92, 7, 26, 26)
-        card.put(switchButton(26), 121, 7, 26, 26)
-        card.put(layoutStepButton(previous = false), 150, 7, 26, 26)
-        card.put(collapseButton(26), 179, 7, 26, 26)
-        card.put(closeButton(26), 208, 7, 26, 26)
-        return card
-    }
-
-    private fun layoutStepButton(previous: Boolean): CircleIconButton {
-        val path = if (previous) "M15 5l-7 7 7 7" else "M9 5l7 7-7 7"
-        val label = if (previous) "Previous overlay layout" else "Next overlay layout"
-        return CircleIconButton(this, path, label, 26).apply {
-            setOnClickListener {
-                val entries = Overlay.entries
-                // Qualify the service property: the apply receiver is the button.
-                val currentIndex = this@GameOverlayService.overlay.let { current -> entries.indexOf(current) }
-                val index = if (previous) (currentIndex - 1 + entries.size) % entries.size
-                    else (currentIndex + 1) % entries.size
-                chooseLayout(entries[index])
-            }
+    /** Under the GPU number: a note when the number is the clock and not a load. Empty when it is a load. */
+    private fun gpuSub(): String {
+        val r = perf
+        return when {
+            r.gpuPercent != null -> ""
+            r.gpuMhz != null -> "CLOCK ONLY"
+            else -> shortWhy(r.gpuNote).uppercase()
         }
     }
 
-    private fun frameToolGroup(tools: List<Tool>): View {
+    /** The only part of the frame that takes touches besides the tools: the mode, three layouts, switch, collapse, close. */
+    private fun frameStrip(): View {
+        val card = glassCard(FRAME_STRIP_W, FRAME_STRIP_H)
+        card.put(modeChip(78, 26, 9f), 6, 7, 78, 26)
+        val pills = listOf(
+            Triple(Overlay.COMPACT, "COMPACT", 50),
+            Triple(Overlay.X_MODE, "X MODE", 46),
+            Triple(Overlay.NOSTALGIA, "NOSTALGIA", 58)
+        )
+        var x = 88
+        for ((layout, label, pillW) in pills) {
+            val pill = chip(label, pillW, 26, 8f)
+            pill.isClickable = true
+            pill.isFocusable = true
+            pill.contentDescription = "Switch to the ${layout.label} layout"
+            pill.setOnClickListener { chooseLayout(layout) }
+            pill.setOnLongClickListener {
+                showLayoutPicker()
+                true
+            }
+            card.put(pill, x, 7, pillW, 26)
+            x += pillW + 3
+        }
+        card.put(switchButton(26), x, 7, 26, 26)
+        card.put(collapseButton(26), x + 29, 7, 26, 26)
+        card.put(closeButton(26), x + 58, 7, 26, 26)
+        return card
+    }
+
+    private fun frameToolGroup(tools: List<Tool>, withToolbox: Boolean): View {
         val group = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -2043,6 +2245,7 @@ class GameOverlayService : Service() {
             }
             group.addView(button, LinearLayout.LayoutParams(dp(32), dp(32)))
         }
+        if (withToolbox) group.addView(toolboxButton(28), LinearLayout.LayoutParams(dp(32), dp(32)))
         return group
     }
 
@@ -2107,10 +2310,15 @@ class GameOverlayService : Service() {
     private fun railTools(h: Int): View {
         val card = glassCard(FLY_W, h)
         card.put(modeChip(176, 30, 10.5f), 10, 10, 176, 30)
-        classicTools.forEachIndexed { index, tool ->
-            card.put(toolTile(tool, 84f, 56f, 10f), 10 + (index % 2) * 92, 48 + (index / 2) * 60, 84, 56)
+        // Every tool, two across, in a block that scrolls; the three buttons stay below it.
+        val all = Tool.entries
+        val rows = (all.size + 1) / 2
+        val grid = fixedFrame(FLY_W, 4 + rows * 60)
+        all.forEachIndexed { index, tool ->
+            grid.put(toolTile(tool, 84f, 56f, 10f), 10 + (index % 2) * 92, 4 + (index / 2) * 60, 84, 56)
         }
-        val y = 48 + 3 * 60 + 4
+        card.put(scrollOf(grid), 0, 44, FLY_W, h - 44 - 40)
+        val y = h - 36
         card.put(switchButton(30), 43, y, 30, 30)
         card.put(collapseButton(30), 83, y, 30, 30)
         card.put(closeButton(30), 123, y, 30, 30)
@@ -2273,7 +2481,7 @@ class GameOverlayService : Service() {
                 modeButton,
                 toolButton(Tool.SCREENSHOT), toolButton(Tool.RECORD), toolButton(Tool.TIMER),
                 switchButton(44),
-                toolButton(Tool.COUNTER), toolButton(Tool.STOPWATCH), toolButton(Tool.BOOST)
+                toolButton(Tool.COUNTER), toolButton(Tool.STOPWATCH), toolboxButton(44)
             )
             ring.forEachIndexed { index, button ->
                 val angle = Math.toRadians(-90.0 + index * 45.0)
@@ -2823,10 +3031,15 @@ class GameOverlayService : Service() {
         statPair(c, "BAT TEMP", 112, 148, 100) { temp(snap.batteryTempC) }
     }
 
+    /** Every tool, three across; the pane scrolls when they do not all fit. */
     private fun compactTools(c: FrameLayout) {
-        classicTools.forEachIndexed { index, tool ->
-            c.put(toolTile(tool), (index % 3) * 75, 8 + (index / 3) * 68, 66, 58)
+        val all = Tool.entries
+        val rows = (all.size + 2) / 3
+        val grid = fixedFrame(216, 8 + rows * 68)
+        all.forEachIndexed { index, tool ->
+            grid.put(toolTile(tool), (index % 3) * 75, 8 + (index / 3) * 68, 66, 58)
         }
+        c.put(scrollOf(grid), 0, 0, 216, 200)
     }
 
     private fun compactQuick(c: FrameLayout) {
@@ -2947,9 +3160,14 @@ class GameOverlayService : Service() {
         live { summary.text = "RAM ${gb(snap.ramUsedGb)}  \u00b7  BAT ${pct(snap.batteryPercent)}  \u00b7  ${temp(snap.batteryTempC)}" }
         dock.put(summary, 18, 118, 192, 16)
 
-        classicTools.forEachIndexed { index, tool ->
-            dock.put(toolButton(tool), 444 + (index % 3) * 52, 48 + (index / 3) * 52, 44, 44)
+        // Every tool, three across. The block scrolls; the third row peeks out to say so.
+        val all = Tool.entries
+        val rows = (all.size + 2) / 3
+        val toolGrid = fixedFrame(148, 4 + rows * 46)
+        all.forEachIndexed { index, tool ->
+            toolGrid.put(toolButton(tool, 40), (index % 3) * 52, 4 + (index / 3) * 46, 40, 40)
         }
+        dock.put(scrollOf(toolGrid), 444, 44, 148, 104)
         dock.put(collapseButton(38), 508, 0, 38, 38)
         dock.put(switchButton(38), 550, 0, 38, 38)
         dock.put(closeButton(38), 592, 0, 38, 38)
@@ -3017,9 +3235,11 @@ class GameOverlayService : Service() {
         listOf(Tool.SCREENSHOT, Tool.RECORD, Tool.TIMER).forEachIndexed { index, tool ->
             bar.put(toolButton(tool), 32 + index * 54, 44, 44, 44)
         }
-        listOf(Tool.COUNTER, Tool.STOPWATCH, Tool.BOOST).forEachIndexed { index, tool ->
+        listOf(Tool.COUNTER, Tool.STOPWATCH).forEachIndexed { index, tool ->
             bar.put(toolButton(tool), 516 + index * 54, 44, 44, 44)
         }
+        // The rest of the tools, the switches and the sliders are one tap away.
+        bar.put(toolboxButton(44), 516 + 2 * 54, 44, 44, 44)
         bar.put(collapseButton(28), 666, 4, 28, 28)
         bar.put(switchButton(36), 206, 48, 36, 36)
         bar.put(closeButton(36), 458, 48, 36, 36)
@@ -3089,9 +3309,11 @@ class GameOverlayService : Service() {
         private const val KEY_FRAME_Y = "frame_strip_y"
         private const val KEY_ORBIT_X = "orbit_x"
         private const val KEY_ORBIT_Y = "orbit_y"
-        private const val FRAME_STRIP_W = 240
+        private const val FRAME_STRIP_W = 344
         private const val FRAME_STRIP_H = 40
-        private const val FRAME_PULSE_EVERY_MS = 9_000L
+        private const val FRAME_GROUP_W = 96
+        private const val TOOLBOX_W = 372
+        private const val TOOLBOX_H = 430
         private const val ORBIT_RING = 96
         private const val RAIL_W = 38
         private const val FLY_W = 196

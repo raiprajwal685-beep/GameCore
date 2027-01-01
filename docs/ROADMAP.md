@@ -22,6 +22,7 @@
 - [ ] More GPU sources from real Readout reports (GPU shows a dash until a phone's real files are known).
 - [x] Root clock tuning for Overclock and Diablo (1.0.19): probe, floors, read-back, restore, heat release, refresh rate. Not yet tried on a phone.
 - [x] FPS: measure the app in front when no game is attached (the screenshot showed "FPS no game" with Mobile Legends on screen), read the foreground app from the system dumps when Usage access is missing (1.0.19).
-- [ ] Solar System overlay layout (planned with the user first).
+- [x] 1.0.20: a scrollable Toolbox and all tools in every layout, the Readout report saved as a file in Downloads, a second FPS method (SurfaceFlinger frame counter), a GPU folder scan for a real load number, and the Neon Frame redone on the user's neon visor picture (GPU left, CPU right, FPS lower middle, tools along the bottom, animated).
+- [ ] Solar System overlay layout: the sun changes the performance mode, Mercury is the CPU, Venus the GPU, Earth the Toolbox, the other planets open floating tools (Notepad, Calculator); a bigger mode-change animation. Mock-up first, not built.
 - [x] Neon Frame, Energy Rail and Orbit overlay layouts (written from a picture and a description, not yet tried on a phone).
 - [ ] Device testing of the three new layouts: position, touch pass-through of the Neon Frame, and the frame colour.

@@ -36,6 +36,12 @@ class PerfEngine(
     private var lastFlipCount: Long? = null
     private var lastFlipAtMs = 0L
 
+    /** The game's frame counters from the last time-statistics read, and when that was. */
+    private var lastStatFrames: Map<String, Long>? = null
+    private var lastStatAtMs = 0L
+    private var statMisses = 0
+    private var statRetryAtMs = 0L
+
     /** Forget the CPU baseline and the chosen game surface. */
     fun reset() {
         previousCpu = null
@@ -55,6 +61,10 @@ class PerfEngine(
         lastPickNote = null
         lastFlipCount = null
         lastFlipAtMs = 0L
+        lastStatFrames = null
+        lastStatAtMs = 0L
+        statMisses = 0
+        statRetryAtMs = 0L
     }
 
     /** packageName is the running game, or null when none is (CPU and GPU are still read). */
@@ -171,6 +181,9 @@ class PerfEngine(
                 return picked
             }
         }
+        // Second method: the game's own frame counter from SurfaceFlinger's time statistics.
+        val counted = measureTimeStats(packageName)
+        if (counted != null) return counted to null
         if (useScreen) {
             val screen = measureScreen()
             return screen to (if (screen == null) "Measuring, one more moment" else null)
@@ -240,6 +253,50 @@ class PerfEngine(
         }
     }
 
+    /**
+     * FPS from how many frames the game's surfaces presented since the last read: the growth of
+     * their `totalFrames` counters, divided by the time between the two reads. The first read only
+     * sets the baseline. After a few reads that show no counter for this game the method rests for
+     * half a minute, so a phone without these statistics is not asked every sample.
+     */
+    private fun measureTimeStats(packageName: String): FrameStats? {
+        val now = milliClock()
+        if (now < statRetryAtMs) return null
+        val reply = runProbe(PerfCommands.SF_TIMESTATS, "")
+        val mine = if (reply.ok) PerfParsers.parseTimeStats(reply.text).filter { PerfParsers.layerBelongsTo(it, packageName) } else emptyList()
+        if (mine.isEmpty()) {
+            lastStatFrames = null
+            statMisses++
+            if (statMisses >= STAT_MISSES_BEFORE_REST) {
+                statMisses = 0
+                statRetryAtMs = now + STAT_REST_MS
+            }
+            return null
+        }
+        statMisses = 0
+        val current = HashMap<String, Long>()
+        for (layer in mine) current[layer.layerName] = layer.totalFrames
+        val before = lastStatFrames
+        val beforeAt = lastStatAtMs
+        lastStatFrames = current
+        lastStatAtMs = now
+        if (before == null) return null
+        val elapsed = now - beforeAt
+        if (elapsed < MIN_FLIP_WINDOW_MS || elapsed > MAX_FLIP_WINDOW_MS) return null
+        // The busiest surface is the game's picture; the others (a chat overlay, a cursor) tick less.
+        var frames = 0L
+        var compared = false
+        for ((name, total) in current) {
+            val was = before[name] ?: continue
+            compared = true
+            if (total >= was) frames = maxOf(frames, total - was)
+        }
+        if (!compared) return null
+        val fps = (frames * 1000f / elapsed).coerceAtMost(MAX_SCREEN_FPS)
+        val frameMs = if (fps > 0f) 1000f / fps else 0f
+        return FrameStats(fps, frameMs, frameMs, frames.toInt(), null, 0L)
+    }
+
     /** FPS from how often the whole screen was updated since the last sample. */
     private fun measureScreen(): FrameStats? {
         val reply = runProbe(PerfCommands.SF_FLIPS, "")
@@ -276,5 +333,7 @@ class PerfEngine(
         const val MIN_FLIP_WINDOW_MS = 300L
         const val MAX_FLIP_WINDOW_MS = 6_000L
         const val MAX_SCREEN_FPS = 240f
+        const val STAT_MISSES_BEFORE_REST = 3
+        const val STAT_REST_MS = 30_000L
     }
 }

@@ -2,6 +2,7 @@ package com.gamecore.overlay
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -12,16 +13,20 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.text.TextUtils
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -31,6 +36,7 @@ import com.gamecore.runtime.GameMode
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Colours of one performance mode: the accent, a lighter tone for text and highlights, a deeper tone for fills. */
@@ -1216,12 +1222,21 @@ internal class FeatureCard(
 
 
 /**
- * The Neon Frame layout: a glowing, angular outline hugging the screen edges, with the CPU, GPU,
- * RAM and battery gauges built into its sides and the frame rate in the tab at the bottom. It only
- * draws; the window it sits in lets every touch through to the game. The glow is a few strokes of
- * different widths, not a blur, so it costs nothing to draw and nothing runs between updates.
+ * The Neon Frame layout: the neon visor picture stretched over the screen, with the GPU and CPU
+ * gauges on its two sides and the frame rate in the dome at the bottom. It only draws; the window
+ * it sits in lets every touch through to the game. The picture's glow breathes slowly, a band of
+ * light sweeps along its neon lines every few seconds (clipped to the picture's own pixels, so it
+ * never spills into the see-through middle) and [flare] sends one quick extra sweep when the mode
+ * changes. The animation runs only while the view is on screen, at about 30 frames a second.
+ *
+ * With no picture (it could not be decoded) the outline is drawn from paths instead: a few strokes
+ * of different widths, not a blur, which costs nothing and moves nothing.
  */
-internal class NeonFrameView(context: Context) : View(context) {
+internal class NeonFrameView(
+    context: Context,
+    private val art: Bitmap? = null,
+    private val animated: Boolean = false
+) : View(context) {
     private val density = resources.displayMetrics.density
 
     var cpu: Float? = null
@@ -1234,8 +1249,8 @@ internal class NeonFrameView(context: Context) : View(context) {
     var batteryText: String = "\u2014"
     var fpsText: String = "\u2014"
     var frameText: String = ""
-    var reveal: Float = 1f
-    var pulse: Float = -1f
+    /** A short note under the GPU bar, such as "CLOCK ONLY" when the number is a clock and not a load. */
+    var gpuSub: String = ""
     var insetLeft: Int = 0
     var insetRight: Int = 0
 
@@ -1255,8 +1270,105 @@ internal class NeonFrameView(context: Context) : View(context) {
     }
     private val box = RectF()
 
+    private val picturePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) }
+    private val source = Rect()
+    private val bandMatrix = Matrix()
+    private var band: LinearGradient? = null
+    private var bandWidth = 0f
+    private var loop = 0f
+    private var burst = -1f
+    private var loopAnimator: ValueAnimator? = null
+    private var burstAnimator: ValueAnimator? = null
+    private var lastDraw = 0L
+
     init {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** One quick bright sweep along the neon lines, for a mode change. */
+    fun flare() {
+        if (!animated || art == null) return
+        burstAnimator?.cancel()
+        burstAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1100L
+            addUpdateListener {
+                burst = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    burst = -1f
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!animated || art == null) return
+        loopAnimator?.cancel()
+        loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = LOOP_MS
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                loop = it.animatedValue as Float
+                val now = SystemClock.uptimeMillis()
+                if (now - lastDraw >= FRAME_GAP_MS) {
+                    lastDraw = now
+                    invalidate()
+                }
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        loopAnimator?.cancel()
+        loopAnimator = null
+        burstAnimator?.cancel()
+        burstAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    /** The picture over the screen's usable width, its glow breathing and a band of light crossing it. */
+    private fun drawPicture(canvas: Canvas, picture: Bitmap, l: Float, r: Float, h: Float) {
+        source.set(0, 0, picture.width, picture.height)
+        box.set(l, 0f, r, h)
+        val breath = 0.5f + 0.5f * sin(loop * 2f * PI.toFloat())
+        val lift = if (burst >= 0f) (1f - burst) * 0.25f else 0f
+        picturePaint.alpha = ((0.82f + 0.18f * breath + lift).coerceAtMost(1f) * 255f).roundToInt()
+        val layer = canvas.saveLayer(box, null)
+        canvas.drawBitmap(picture, source, box, picturePaint)
+        if (animated) {
+            // The loop sweeps through the second half of every cycle; a flare is a faster extra one.
+            if (loop > SWEEP_FROM) drawBand(canvas, l, r, h, (loop - SWEEP_FROM) / (1f - SWEEP_FROM))
+            if (burst >= 0f) drawBand(canvas, l, r, h, burst)
+        }
+        canvas.restoreToCount(layer)
+    }
+
+    /** [t] runs 0 to 1 as the band crosses; it leans a little so it reads as light, not a wipe. */
+    private fun drawBand(canvas: Canvas, l: Float, r: Float, h: Float, t: Float) {
+        val span = r - l
+        val width = span * 0.2f
+        if (band == null || bandWidth != width) {
+            val edge = Color.argb(0, 150, 235, 255)
+            val core = Color.argb(215, 235, 252, 255)
+            band = LinearGradient(0f, 0f, width, 0f, intArrayOf(edge, core, edge), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+            bandWidth = width
+            bandPaint.shader = band
+        }
+        val lean = h * 0.36f
+        val x = l - width - lean + (span + width + 2f * lean) * t
+        bandMatrix.reset()
+        bandMatrix.setRotate(20f, 0f, 0f)
+        bandMatrix.postTranslate(x, 0f)
+        band?.setLocalMatrix(bandMatrix)
+        canvas.drawRect(box, bandPaint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1266,6 +1378,31 @@ internal class NeonFrameView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w < 160f * density || h < 120f * density) return
 
+        val picture = art
+        if (picture != null) drawPicture(canvas, picture, l, r, h) else drawOutline(canvas, l, w, r, h)
+
+        // GPU left, CPU right. Their compact readouts sit in the upper side shoulders.
+        drawSideGauge(canvas, l + w * 0.145f, h * 0.335f, gpu, "GPU", gpuText, false, gpuSub)
+        drawSideGauge(canvas, r - w * 0.145f, h * 0.335f, cpu, "CPU", cpuText, true, "")
+
+        // FPS is centred in the lower purple dome. With the picture the dome's bump rises to about
+        // 82% of the height, so the number sits just above it; the outline fallback has it lower.
+        val cx = l + w * 0.5f
+        val numberY = if (art != null) h * 0.745f else h * 0.965f
+        val labelY = if (art != null) h * 0.795f else h * 0.988f
+        text.textAlign = Paint.Align.CENTER
+        text.letterSpacing = 0f
+        text.color = Color.WHITE
+        text.textSize = 18f * density
+        canvas.drawText(fpsText, cx, numberY, text)
+        text.textSize = 7f * density
+        text.letterSpacing = 0.18f
+        text.color = Color.rgb(100, 220, 255)
+        canvas.drawText("FPS", cx, labelY, text)
+    }
+
+    /** The fallback outline, drawn from paths when the picture is missing. */
+    private fun drawOutline(canvas: Canvas, l: Float, w: Float, r: Float, h: Float) {
         // The frame is intentionally outline-only: the game remains visible through the centre.
         frame.reset()
         frame.moveTo(l, h * 0.205f)
@@ -1331,22 +1468,6 @@ internal class NeonFrameView(context: Context) : View(context) {
         sideDetail.moveTo(r - w * 0.32f, h * 0.095f)
         sideDetail.lineTo(r - w * 0.345f, h * 0.115f)
         stroke(canvas, sideDetail, 2f, Color.argb(170, 0, 190, 255))
-
-        // GPU left, CPU right. Their compact readouts sit in the upper side shoulders.
-        drawSideGauge(canvas, l + w * 0.145f, h * 0.335f, gpu, "GPU", gpuText, false)
-        drawSideGauge(canvas, r - w * 0.145f, h * 0.335f, cpu, "CPU", cpuText, true)
-
-        // FPS is centred in the lower purple dome.
-        val cx = l + w * 0.5f
-        text.textAlign = Paint.Align.CENTER
-        text.letterSpacing = 0f
-        text.color = Color.WHITE
-        text.textSize = 18f * density
-        canvas.drawText(fpsText, cx, h * 0.965f, text)
-        text.textSize = 7f * density
-        text.letterSpacing = 0.18f
-        text.color = Color.rgb(100, 220, 255)
-        canvas.drawText("FPS", cx, h * 0.988f, text)
     }
 
     private fun stroke(canvas: Canvas, path: Path, widthDp: Float, color: Int) {
@@ -1357,7 +1478,7 @@ internal class NeonFrameView(context: Context) : View(context) {
     }
 
     private fun drawSideGauge(
-        canvas: Canvas, x: Float, y: Float, fraction: Float?, label: String, value: String, right: Boolean
+        canvas: Canvas, x: Float, y: Float, fraction: Float?, label: String, value: String, right: Boolean, sub: String
     ) {
         text.textAlign = if (right) Paint.Align.RIGHT else Paint.Align.LEFT
         text.letterSpacing = 0.12f
@@ -1379,6 +1500,19 @@ internal class NeonFrameView(context: Context) : View(context) {
         box.right = left + barW * (fraction ?: 0f).coerceIn(0f, 1f)
         fill.color = Color.rgb(0, 200, 255)
         canvas.drawRoundRect(box, barH, barH, fill)
+
+        if (sub.isNotEmpty()) {
+            text.letterSpacing = 0.08f
+            text.textSize = 6.5f * density
+            text.color = Color.rgb(160, 200, 225)
+            canvas.drawText(sub, x, top + barH + 9f * density, text)
+        }
+    }
+
+    private companion object {
+        const val LOOP_MS = 5200L
+        const val FRAME_GAP_MS = 32L
+        const val SWEEP_FROM = 0.55f
     }
 }
 

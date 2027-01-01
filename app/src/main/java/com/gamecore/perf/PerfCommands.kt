@@ -15,6 +15,11 @@ object PerfCommands {
     const val SF_LATENCY = "sf_latency"
     /** Whole-screen update counter (one read-only SurfaceFlinger debug call); the FPS fallback. */
     const val SF_FLIPS = "sf_flips"
+    /**
+     * Per-layer frame counters SurfaceFlinger keeps (a read-only dump; nothing is switched on). The
+     * game's counter, read twice, gives its frame rate when `--latency` has nothing to say.
+     */
+    const val SF_TIMESTATS = "sf_timestats"
     /** Fixed read-only report of what this phone exposes for GPU load and game frames. */
     const val DIAG = "diag"
     /** Which app is in front, read from the system's own activity and window dumps (no Usage access needed). */
@@ -44,8 +49,19 @@ object PerfCommands {
             reader("gpu", PerfParsers.gpuNodes.map { it.path }) +
             reader("gpuclk", PerfParsers.gpuClockFiles) +
             reader("gpumax", PerfParsers.gpuMaxFiles) +
+            gpuScanLoop("@@gpuscan \$f", "head -c 200 \"\$f\" 2>/dev/null; echo") +
             "echo @@end"
     }
+
+    /**
+     * A look through the GPU folders of the known vendors for the few file names that hold a load
+     * (see [PerfParsers.gpuScanNames]), for phones whose file is not on the fixed list. Nothing is
+     * written; a file is only read when it exists and is readable. [print] runs once per such file.
+     */
+    private fun gpuScanLoop(header: String, print: String): String =
+        "for d in ${PerfParsers.gpuScanFolders.joinToString(" ")}; do for f in \"\$d\"/*; do " +
+            "case \"\${f##*/}\" in ${PerfParsers.gpuScanNames.joinToString("|")}) " +
+            "if [ -f \"\$f\" ] && [ -r \"\$f\" ]; then echo \"$header\"; $print; fi;; esac; done; done; "
 
     /**
      * Every GPU file worth knowing about, for the report only. The live reader still uses just the
@@ -81,6 +97,12 @@ object PerfCommands {
             "echo '== gpu files (path => first 160 bytes)'",
             "for f in $gpuNodes $files; do if [ -e \"\$f\" ]; then if [ -r \"\$f\" ]; then " +
                 "echo \"\$f => \$(head -c 160 \"\$f\" 2>&1 | tr '\\n' ' ')\"; else echo \"\$f (exists, not readable)\"; fi; fi; done",
+            "echo '== gpu load files found by the folder scan (path => first 160 bytes)'",
+            gpuScanLoop("\$f => \$(head -c 160 \"\$f\" 2>&1 | tr '\\n' ' ')", ":").trimEnd().removeSuffix(";"),
+            "echo '== files in the gpu folders (names only)'",
+            "for d in /sys/kernel/ged/hal /sys/kernel/gpu /sys/module/ged/parameters /proc/mali /proc/mtk_mali " +
+                "/sys/class/kgsl/kgsl-3d0 /sys/class/misc/mali0/device; do if [ -d \"\$d\" ]; then " +
+                "echo \"\$d: \$(ls \"\$d\" 2>&1 | tr '\\n' ' ' | head -c 600)\"; fi; done",
             "echo '== gpu folders'",
             "ls -d /sys/class/kgsl/* /sys/class/misc/mali* /sys/kernel/ged /sys/kernel/gpu /sys/module/ged " +
                 "/sys/module/mali* /proc/mali /proc/gpufreq /proc/mtk_mali /sys/devices/platform/*mali* " +
@@ -107,6 +129,10 @@ object PerfCommands {
         ).joinToString("\n")
     }
 
+    /** Fixed text, no argument: only the layer name, package and frame count lines of the time statistics. */
+    private const val TIMESTATS_SCRIPT =
+        "dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | grep -E '^(layerName|packageName|totalFrames) ='"
+
     /** Fixed text, no argument: the lines of the system dumps that name the resumed and focused activity. */
     private const val FOREGROUND_SCRIPT =
         "dumpsys activity activities 2>/dev/null | grep -m4 ResumedActivity; " +
@@ -117,6 +143,7 @@ object PerfCommands {
         CPU_GPU -> listOf("sh", "-c", cpuGpuScript)
         SF_LAYERS -> listOf("dumpsys", "SurfaceFlinger", "--list")
         SF_FLIPS -> listOf("service", "call", "SurfaceFlinger", "1013")
+        SF_TIMESTATS -> listOf("sh", "-c", TIMESTATS_SCRIPT)
         FOREGROUND -> listOf("sh", "-c", FOREGROUND_SCRIPT)
         SF_LATENCY -> if (validLayer(argument)) listOf("dumpsys", "SurfaceFlinger", "--latency", argument) else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) listOf("sh", "-c", diagScript(argument)) else null
@@ -128,6 +155,7 @@ object PerfCommands {
         CPU_GPU -> cpuGpuScript
         SF_LAYERS -> "dumpsys SurfaceFlinger --list"
         SF_FLIPS -> "service call SurfaceFlinger 1013"
+        SF_TIMESTATS -> TIMESTATS_SCRIPT
         FOREGROUND -> FOREGROUND_SCRIPT
         SF_LATENCY -> if (validLayer(argument)) "dumpsys SurfaceFlinger --latency '$argument'" else null
         DIAG -> if (argument.isEmpty() || validPackage(argument)) diagScript(argument) else null
