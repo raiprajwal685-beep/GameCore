@@ -37,6 +37,7 @@ class SolarSystemView @JvmOverloads constructor(
     var onPlanetTapped: ((SolarBody) -> Unit)? = null
     var onBackFromZoom: (() -> Unit)? = null
     var onToolTapped: ((SolarTool) -> Unit)? = null
+    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float) -> Unit)? = null
 
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
@@ -145,8 +146,10 @@ class SolarSystemView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             scalingCamera = true
-            cameraZoom = (cameraZoom * detector.scaleFactor).coerceIn(0.65f, 3.2f)
+            val factor = detector.scaleFactor.coerceIn(0.92f, 1.08f)
+            cameraZoom = (cameraZoom * factor).coerceIn(0.65f, 3.2f)
             invalidate()
+            notifyScene()
             return true
         }
     })
@@ -157,7 +160,7 @@ class SolarSystemView @JvmOverloads constructor(
         minimumHeight = dp(300f).roundToInt()
         isClickable = true
         bgPaint.shader = null
-        bgPaint.color = Color.argb(242, 0, 0, 0)
+        bgPaint.color = Color.TRANSPARENT
         orbitAnimator.start()
     }
 
@@ -182,19 +185,10 @@ class SolarSystemView @JvmOverloads constructor(
         val cx = w / 2f
         val cy = h / 2f
 
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
-        drawGrid(canvas, w, h)
+        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
 
         if (zoomProgress < 0.95f) {
-            canvas.save()
-            val scale = 1f - zoomProgress * 0.55f
-            canvas.scale(scale, scale, cx, cy)
-            canvas.translate(0f, -zoomProgress * h * 0.12f)
-            canvas.scale(cameraZoom, cameraZoom, cx, cy)
-            canvas.rotate(cameraYaw, cx, cy)
-            canvas.scale(1f, cameraPitch, cx, cy)
-            drawOverview(canvas, cx, cy, min(w, h))
-            canvas.restore()
+            updateHitTargets(cx, cy, min(w, h))
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
                 textSize = dp(9f)
@@ -223,14 +217,13 @@ class SolarSystemView @JvmOverloads constructor(
         }
     }
 
-    private fun drawOverview(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+    private fun updateHitTargets(cx: Float, cy: Float, size: Float) {
         val maxOrbit = size * 0.42f
 
         for (body in bodies) {
             if (body == SolarBody.SUN) continue
             val r = body.orbitRadius * maxOrbit
-            val paint = if (body.ordinal % 2 == 0) orbitPaint else orbitAccentPaint
-            canvas.drawCircle(cx, cy, r, paint)
+
         }
 
         for ((i, body) in bodies.withIndex()) {
@@ -244,15 +237,7 @@ class SolarSystemView @JvmOverloads constructor(
             bodyCenters[i][1] = cy + rotatedY
             bodyRadii[i] = radius * maxOf(1f, cameraPitch)
 
-            if (body == SolarBody.SUN) {
-                sunHitRadius = radius * 1.6f
-                drawSun(canvas, x, y, radius)
-            } else {
-                drawPlanet(canvas, x, y, radius, body)
-                drawMoonSystem(canvas, body, x, y, radius, i)
-                labelPaint.alpha = (200 * (1f - zoomProgress)).toInt().coerceIn(0, 255)
-                canvas.drawText(body.label, x, y + radius + dp(14f), labelPaint)
-            }
+            if (body == SolarBody.SUN) sunHitRadius = radius * 1.6f
         }
     }
 
@@ -354,10 +339,6 @@ class SolarSystemView @JvmOverloads constructor(
         val alpha = (t * 255).toInt().coerceIn(0, 255)
         val dim = Paint().apply { color = Color.argb((t * 180).toInt(), 0, 0, 0) }
         canvas.drawRect(0f, 0f, w, h, dim)
-        val planetCx = w * 0.72f
-        val planetCy = h * 0.48f
-        val planetR = min(w, h) * 0.28f * (0.6f + 0.4f * t)
-        if (body == SolarBody.SUN) drawSun(canvas, planetCx, planetCy, planetR) else drawPlanet(canvas, planetCx, planetCy, planetR, body)
         val panelW = w * 0.46f
         val panelH = h * 0.90f
         val panelL = dp(10f)
@@ -445,18 +426,35 @@ class SolarSystemView @JvmOverloads constructor(
                     cameraDragging = true
                     cameraYaw = (cameraYaw + dx * 0.42f) % 360f
                     cameraPitch = (cameraPitch - dy * 0.0035f).coerceIn(0.48f, 1.12f)
+                    notifyScene()
                     invalidate()
                 }
                 lastTouchX = event.x
                 lastTouchY = event.y
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                scalingCamera = true
                 cameraDragging = false
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                scalingCamera = false
+                cameraDragging = false
+                val remaining = if (event.actionIndex == 0) 1 else 0
+                if (remaining < event.pointerCount - 1) {
+                    lastTouchX = event.getX(remaining)
+                    lastTouchY = event.getY(remaining)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cameraDragging = false
+                scalingCamera = false
+                return true
+            }
             MotionEvent.ACTION_UP -> {
-                if (cameraDragging || scalingCamera) {
+                if (cameraDragging || scalingCamera || scaleDetector.isInProgress) {
                     cameraDragging = false
                     scalingCamera = false
                     return true
@@ -508,6 +506,7 @@ class SolarSystemView @JvmOverloads constructor(
                 showingMoons = false
                 selectedMoon = null
                 animateZoom(true)
+                notifyScene()
                 onSunTapped?.invoke()
                 return true
             }
@@ -523,11 +522,16 @@ class SolarSystemView @JvmOverloads constructor(
                 showingMoons = false
                 selectedMoon = null
                 animateZoom(true)
+                notifyScene()
                 onPlanetTapped?.invoke(bodies[i])
                 return true
             }
         }
         return true
+    }
+
+    private fun notifyScene() {
+        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress)
     }
 
     private fun animateZoom(zoomIn: Boolean) {
@@ -540,12 +544,14 @@ class SolarSystemView @JvmOverloads constructor(
             interpolator = DecelerateInterpolator(1.4f)
             addUpdateListener {
                 zoomProgress = it.animatedValue as Float
+                notifyScene()
                 invalidate()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     animatingZoom = false
                     if (!zoomIn) zoomedBody = null
+                    notifyScene()
                     invalidate()
                 }
             })
