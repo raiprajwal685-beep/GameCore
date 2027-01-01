@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import kotlin.math.cos
@@ -139,18 +140,24 @@ class SolarSystemView @JvmOverloads constructor(
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var cameraDragging = false
+    private var cameraZoom = 1f
+    private var scalingCamera = false
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            scalingCamera = true
+            cameraZoom = (cameraZoom * detector.scaleFactor).coerceIn(0.65f, 3.2f)
+            invalidate()
+            return true
+        }
+    })
 
     init {
         // A bounded canvas keeps the orbital overlay compact instead of expanding to the display.
         minimumWidth = dp(340f).roundToInt()
         minimumHeight = dp(300f).roundToInt()
         isClickable = true
-        bgPaint.shader = RadialGradient(
-            0f, 0f, 800f,
-            intArrayOf(Color.argb(96, 6, 10, 24), Color.argb(78, 2, 4, 12)),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        bgPaint.shader = null
+        bgPaint.color = Color.argb(242, 0, 0, 0)
         orbitAnimator.start()
     }
 
@@ -183,6 +190,7 @@ class SolarSystemView @JvmOverloads constructor(
             val scale = 1f - zoomProgress * 0.55f
             canvas.scale(scale, scale, cx, cy)
             canvas.translate(0f, -zoomProgress * h * 0.12f)
+            canvas.scale(cameraZoom, cameraZoom, cx, cy)
             canvas.rotate(cameraYaw, cx, cy)
             canvas.scale(1f, cameraPitch, cx, cy)
             drawOverview(canvas, cx, cy, min(w, h))
@@ -193,7 +201,7 @@ class SolarSystemView @JvmOverloads constructor(
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            canvas.drawText("DRAG TO ROTATE VIEW", cx, h - dp(18f), hintPaint)
+            canvas.drawText("DRAG TO ROTATE  ·  PINCH TO ZOOM", cx, h - dp(18f), hintPaint)
         }
 
         if (zoomProgress > 0.05f) {
@@ -241,6 +249,7 @@ class SolarSystemView @JvmOverloads constructor(
                 drawSun(canvas, x, y, radius)
             } else {
                 drawPlanet(canvas, x, y, radius, body)
+                drawMoonSystem(canvas, body, x, y, radius, i)
                 labelPaint.alpha = (200 * (1f - zoomProgress)).toInt().coerceIn(0, 255)
                 canvas.drawText(body.label, x, y + radius + dp(14f), labelPaint)
             }
@@ -258,6 +267,41 @@ class SolarSystemView @JvmOverloads constructor(
         val y = cy + sin(a) * r * 0.72f
         val radius = maxOrbit * body.size
         return Triple(x, y, radius)
+    }
+
+    private fun drawMoonSystem(canvas: Canvas, body: SolarBody, x: Float, y: Float, radius: Float, bodyIndex: Int) {
+        if (body.moons.isEmpty()) return
+        val count = body.moons.size
+        val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(72, 150, 190, 235)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(0.55f)
+        }
+        val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val moonLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(175, 205, 220, 242)
+            textSize = dp(6.2f)
+            textAlign = Paint.Align.CENTER
+        }
+        val orbitBase = maxOf(dp(3.2f), radius * 2.15f)
+        for (moonIndex in body.moons.indices) {
+            val orbit = orbitBase * (1f + moonIndex * 0.34f)
+            val phase = angles[bodyIndex] * (1.6f + moonIndex * 0.19f) + moonIndex * 1.7f
+            canvas.drawOval(x - orbit, y - orbit * 0.48f, x + orbit, y + orbit * 0.48f, orbitPaint)
+            val mx = x + cos(phase) * orbit
+            val my = y + sin(phase) * orbit * 0.48f
+            val mr = maxOf(dp(1.25f), radius * 0.12f)
+            moonPaint.shader = RadialGradient(
+                mx - mr * 0.25f, my - mr * 0.25f, mr * 1.8f,
+                intArrayOf(Color.rgb(245, 245, 235), Color.rgb(115, 130, 150), Color.rgb(35, 45, 62)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(mx, my, mr, moonPaint)
+            if (cameraZoom > 1.45f && count <= 4) {
+                canvas.drawText(body.moons[moonIndex], mx, my - mr - dp(2f), moonLabelPaint)
+            }
+        }
     }
 
     private fun drawSun(canvas: Canvas, x: Float, y: Float, radius: Float) {
@@ -385,17 +429,19 @@ class SolarSystemView @JvmOverloads constructor(
         canvas.drawText(desc, panelL + dp(12f), panelB - dp(12f), descPaint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastTouchX = event.x
                 lastTouchY = event.y
                 cameraDragging = false
+                scalingCamera = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 val dy = event.y - lastTouchY
-                if (zoomedBody == null && (cameraDragging || hypot(dx, dy) > dp(4f))) {
+                if (zoomedBody == null && !scaleDetector.isInProgress && !scalingCamera && (cameraDragging || hypot(dx, dy) > dp(4f))) {
                     cameraDragging = true
                     cameraYaw = (cameraYaw + dx * 0.42f) % 360f
                     cameraPitch = (cameraPitch - dy * 0.0035f).coerceIn(0.48f, 1.12f)
@@ -410,8 +456,9 @@ class SolarSystemView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (cameraDragging) {
+                if (cameraDragging || scalingCamera) {
                     cameraDragging = false
+                    scalingCamera = false
                     return true
                 }
             }
