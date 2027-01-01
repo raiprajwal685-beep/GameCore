@@ -127,6 +127,11 @@ class SolarSystemView @JvmOverloads constructor(
     private val bodyRadii = FloatArray(bodies.size)
     private val toolHitRects = ArrayList<RectF>()
     private val toolHitIds = ArrayList<SolarTool>()
+    private val moonHitRects = ArrayList<RectF>()
+    private val moonHitIds = ArrayList<String>()
+    private var showingMoons = false
+    private var selectedMoon: String? = null
+    private var moonBackHitRect = RectF()
     private var backHitRect = RectF()
     private var sunHitRadius = 0f
 
@@ -284,85 +289,82 @@ class SolarSystemView @JvmOverloads constructor(
     private fun drawZoomed(canvas: Canvas, w: Float, h: Float, t: Float) {
         val body = zoomedBody ?: return
         val alpha = (t * 255).toInt().coerceIn(0, 255)
-
         val dim = Paint().apply { color = Color.argb((t * 180).toInt(), 0, 0, 0) }
         canvas.drawRect(0f, 0f, w, h, dim)
-
         val planetCx = w * 0.72f
         val planetCy = h * 0.48f
         val planetR = min(w, h) * 0.28f * (0.6f + 0.4f * t)
-
-        if (body == SolarBody.SUN) {
-            drawSun(canvas, planetCx, planetCy, planetR)
-        } else {
-            drawPlanet(canvas, planetCx, planetCy, planetR, body)
-        }
-
-        val panelW = w * 0.42f
-        val panelH = h * 0.82f
-        val panelL = dp(16f)
+        if (body == SolarBody.SUN) drawSun(canvas, planetCx, planetCy, planetR) else drawPlanet(canvas, planetCx, planetCy, planetR, body)
+        val panelW = w * 0.46f
+        val panelH = h * 0.90f
+        val panelL = dp(10f)
         val panelT = (h - panelH) / 2f
         val panelR = panelL + panelW
         val panelB = panelT + panelH
-
         panelBgPaint.alpha = alpha
         panelStrokePaint.alpha = alpha
         canvas.drawRoundRect(panelL, panelT, panelR, panelB, dp(10f), dp(10f), panelBgPaint)
         canvas.drawRoundRect(panelL, panelT, panelR, panelB, dp(10f), dp(10f), panelStrokePaint)
-
         backPaint.alpha = alpha
         titlePaint.alpha = alpha
         subtitlePaint.alpha = alpha
-        val titleY = panelT + dp(36f)
-        canvas.drawText("\u2039", panelL + dp(14f), titleY, backPaint)
-        canvas.drawText(body.label.uppercase(), panelL + dp(36f), titleY, titlePaint)
-        canvas.drawText(if (body == SolarBody.SUN) "STAR" else "PLANET", panelL + dp(36f), titleY + dp(16f), subtitlePaint)
-
-        backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(56f))
-
-        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(alpha, 100, 160, 255)
-            textSize = dp(11f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            letterSpacing = 0.12f
-        }
-        canvas.drawText("TOOLS", panelL + dp(18f), panelT + dp(78f), headerPaint)
-
-        toolHitRects.clear()
-        toolHitIds.clear()
-        val tools = body.tools
-        val rowH = dp(36f)
-        var rowY = panelT + dp(96f)
-
-        for (tool in tools) {
-            val rowRect = RectF(panelL + dp(10f), rowY, panelR - dp(10f), rowY + rowH)
-            toolHitRects.add(RectF(rowRect))
-            toolHitIds.add(tool)
-
-            val rowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180)
+        val titleY = panelT + dp(30f)
+        canvas.drawText("\u2039", panelL + dp(10f), titleY, backPaint)
+        val title = selectedMoon ?: body.label.uppercase()
+        canvas.drawText(title.take(13).uppercase(), panelL + dp(30f), titleY, titlePaint)
+        val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR" else "PLANET"
+        canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
+        backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(48f))
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 100, 160, 255); textSize = dp(10f); typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+        toolHitRects.clear(); toolHitIds.clear(); moonHitRects.clear(); moonHitIds.clear()
+        if (selectedMoon != null) {
+            canvas.drawText("MOON", panelL + dp(14f), panelT + dp(62f), headerPaint)
+            val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.8f).toInt(), 190, 210, 240); textSize = dp(10f) }
+            canvas.drawText("Selected moon of " + body.label, panelL + dp(14f), panelT + dp(94f), infoPaint)
+            canvas.drawText("Moon details and tools come later.", panelL + dp(14f), panelT + dp(112f), infoPaint)
+        } else if (showingMoons) {
+            canvas.drawText("MOONS · " + body.moons.size, panelL + dp(14f), panelT + dp(62f), headerPaint)
+            moonBackHitRect.set(panelL + dp(8f), panelT + dp(48f), panelR - dp(8f), panelT + dp(70f))
+            val rowH = dp(20f)
+            var rowY = panelT + dp(76f)
+            for (moon in body.moons) {
+                val row = RectF(panelL + dp(8f), rowY, panelR - dp(8f), rowY + rowH)
+                moonHitRects.add(RectF(row)); moonHitIds.add(moon)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180) }
+                canvas.drawRoundRect(row, dp(4f), dp(4f), bg)
+                toolLabelPaint.alpha = alpha
+                canvas.drawText(moon, row.left + dp(8f), row.centerY() + dp(3.5f), toolLabelPaint)
+                rowY += rowH + dp(2f)
             }
-            canvas.drawRoundRect(rowRect, dp(4f), dp(4f), rowBg)
-
-            toolLabelPaint.alpha = alpha
-            toolValuePaint.alpha = alpha
-            canvas.drawText(tool.label, rowRect.left + dp(12f), rowRect.centerY() + dp(4f), toolLabelPaint)
-            canvas.drawText("\u203A", rowRect.right - dp(14f), rowRect.centerY() + dp(4f), toolValuePaint)
-
-            rowY += rowH + dp(6f)
+        } else {
+            canvas.drawText("TOOLS", panelL + dp(14f), panelT + dp(62f), headerPaint)
+            val rowH = dp(27f)
+            var rowY = panelT + dp(76f)
+            for (tool in body.tools) {
+                val row = RectF(panelL + dp(8f), rowY, panelR - dp(8f), rowY + rowH)
+                toolHitRects.add(RectF(row)); toolHitIds.add(tool)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180) }
+                canvas.drawRoundRect(row, dp(4f), dp(4f), bg)
+                toolLabelPaint.alpha = alpha; toolValuePaint.alpha = alpha
+                canvas.drawText(tool.label, row.left + dp(8f), row.centerY() + dp(3.5f), toolLabelPaint)
+                canvas.drawText("\u203A", row.right - dp(12f), row.centerY() + dp(3.5f), toolValuePaint)
+                rowY += rowH + dp(4f)
+            }
+            if (body.moons.isNotEmpty()) {
+                val moonRow = RectF(panelL + dp(8f), rowY + dp(2f), panelR - dp(8f), rowY + dp(29f))
+                moonBackHitRect.set(moonRow)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.32f).toInt(), 30, 110, 125) }
+                canvas.drawRoundRect(moonRow, dp(4f), dp(4f), bg)
+                toolLabelPaint.alpha = alpha
+                canvas.drawText("Moons · " + body.moons.size, moonRow.left + dp(8f), moonRow.centerY() + dp(3.5f), toolLabelPaint)
+                toolValuePaint.alpha = alpha
+                canvas.drawText("\u203A", moonRow.right - dp(12f), moonRow.centerY() + dp(3.5f), toolValuePaint)
+            }
         }
-
-        val descPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((alpha * 0.7f).toInt(), 160, 180, 220)
-            textSize = dp(10f)
-        }
-        val desc = when (body) {
-            SolarBody.SUN -> "Tap a mode or layout to switch instantly."
-            else -> "Tap a tool to activate it."
-        }
-        canvas.drawText(desc, panelL + dp(18f), panelB - dp(22f), descPaint)
+        val descPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.7f).toInt(), 160, 180, 220); textSize = dp(8f) }
+        val desc = if (selectedMoon != null) "Moon selected" else if (showingMoons) "Select a moon to inspect." else "Tap a tool or view moons."
+        canvas.drawText(desc, panelL + dp(12f), panelB - dp(12f), descPaint)
     }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action != MotionEvent.ACTION_UP) return true
 
@@ -376,12 +378,28 @@ class SolarSystemView @JvmOverloads constructor(
                 onBackFromZoom?.invoke()
                 return true
             }
-            for (i in toolHitRects.indices) {
-                if (toolHitRects[i].contains(x, y)) {
-                    playTap()
-                    onToolTapped?.invoke(toolHitIds[i])
-                    return true
+            if (backHitRect.contains(x, y)) {
+                playTap()
+                when {
+                    selectedMoon != null -> selectedMoon = null
+                    showingMoons -> showingMoons = false
+                    else -> { animateZoom(false); onBackFromZoom?.invoke() }
                 }
+                invalidate()
+                return true
+            }
+            if (selectedMoon != null) return true
+            if (showingMoons) {
+                for (i in moonHitRects.indices) if (moonHitRects[i].contains(x, y)) {
+                    playTap(); selectedMoon = moonHitIds[i]; invalidate(); return true
+                }
+                return true
+            }
+            if (moonBackHitRect.contains(x, y)) {
+                playTap(); showingMoons = true; invalidate(); return true
+            }
+            for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
+                playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
             }
             return true
         }
@@ -393,6 +411,8 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= sunHitRadius) {
                 playTap()
                 zoomedBody = SolarBody.SUN
+                showingMoons = false
+                selectedMoon = null
                 animateZoom(true)
                 onSunTapped?.invoke()
                 return true
@@ -406,6 +426,8 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= bodyRadii[i] * 1.8f) {
                 playTap()
                 zoomedBody = bodies[i]
+                showingMoons = false
+                selectedMoon = null
                 animateZoom(true)
                 onPlanetTapped?.invoke(bodies[i])
                 return true
@@ -462,7 +484,8 @@ enum class SolarBody(
     val size: Float,
     val orbitSpeed: Float,
     val color: Int,
-    val tools: List<SolarTool>
+    val tools: List<SolarTool>,
+    val moons: List<String> = emptyList()
 ) {
     SUN(
         "Sun", 0f, 0.11f, 0f,
@@ -482,27 +505,38 @@ enum class SolarBody(
     EARTH(
         "Earth", 0.42f, 0.042f, 0.35f,
         Color.rgb(70, 130, 220),
-        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD)
+        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD),
+        listOf("Moon")
     ),
     MARS(
         "Mars", 0.52f, 0.034f, 0.28f,
         Color.rgb(210, 90, 60),
-        listOf(SolarTool.BOOST, SolarTool.REPORT)
+        listOf(SolarTool.BOOST, SolarTool.REPORT),
+        listOf("Phobos", "Deimos")
     ),
     JUPITER(
         "Jupiter", 0.68f, 0.065f, 0.18f,
         Color.rgb(210, 160, 100),
-        listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT)
+        listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT),
+        listOf("Io", "Europa", "Ganymede", "Callisto")
     ),
     SATURN(
         "Saturn", 0.82f, 0.055f, 0.13f,
         Color.rgb(220, 200, 140),
-        listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE)
+        listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE),
+        listOf("Titan", "Enceladus", "Rhea", "Iapetus", "Dione", "Tethys", "Mimas")
     ),
     URANUS(
         "Uranus", 0.93f, 0.04f, 0.09f,
         Color.rgb(120, 200, 210),
-        listOf(SolarTool.DND, SolarTool.VIBRATION)
+        listOf(SolarTool.DND, SolarTool.VIBRATION),
+        listOf("Miranda", "Ariel", "Umbriel", "Titania", "Oberon")
+    ),
+    NEPTUNE(
+        "Neptune", 1.04f, 0.039f, 0.075f,
+        Color.rgb(70, 100, 220),
+        listOf(SolarTool.TIMER, SolarTool.STOPWATCH),
+        listOf("Triton", "Proteus", "Nereid")
     )
 }
 
