@@ -503,15 +503,16 @@ class SolarSystemView @JvmOverloads constructor(
                 for (i in moonHitRects.indices) if (moonHitRects[i].contains(x, y)) {
                     playTap(); selectedMoon = moonHitIds[i]; invalidate(); return true
                 }
+                if (onSceneTap?.invoke(x, y) == true) return true
                 return true
             }
             if (moonBackHitRect.contains(x, y)) {
                 playTap(); showingMoons = true; invalidate(); return true
             }
-            if (onSceneTap?.invoke(x, y) == true) return true
             for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
                 playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
             }
+            if (onSceneTap?.invoke(x, y) == true) return true
             return true
         }
 
