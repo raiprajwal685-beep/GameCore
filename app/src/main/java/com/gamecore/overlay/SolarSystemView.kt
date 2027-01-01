@@ -587,7 +587,7 @@ class SolarSystemView @JvmOverloads constructor(
                 playTap(); planetToolPage = (planetToolPage - 1).coerceAtLeast(0); invalidate(); return true
             }
             if (nextToolPageHitRect.contains(x, y)) {
-                playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((body.tools.size - 1).coerceAtLeast(0) / 2); invalidate(); return true
+                playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((((zoomedBody?.tools?.size ?: 0) - 1).coerceAtLeast(0)) / 2); invalidate(); return true
             }
             if (onSceneTap?.invoke(x, y) == true) return true
             return true
