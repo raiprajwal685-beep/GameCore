@@ -62,6 +62,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         private var textureHandle = 0
         private var useTextureHandle = 0
         private var emissiveHandle = 0
+        private var pointSizeHandle = 0
+        private val starLightHandles = IntArray(3)
         private lateinit var sphere: FloatBuffer
         private lateinit var sphereUv: FloatBuffer
         private val planetTextures = IntArray(SolarBody.entries.size)
@@ -115,6 +117,7 @@ class SolarSystemGlView @JvmOverloads constructor(
                     vNormal = normalize(aPosition);
                     vUv = aTexCoord;
                     gl_Position = uMvp * vec4(aPosition, 1.0);
+                    gl_PointSize = uPointSize;
                 }
             """.trimIndent()
             val fragment = """
@@ -124,6 +127,10 @@ class SolarSystemGlView @JvmOverloads constructor(
                 uniform sampler2D uTexture;
                 uniform float uUseTexture;
                 uniform float uEmissive;
+                uniform float uPointSize;
+                uniform vec3 uStarLight0;
+                uniform vec3 uStarLight1;
+                uniform vec3 uStarLight2;
                 varying vec3 vNormal;
                 varying vec2 vUv;
                 void main() {
@@ -132,7 +139,12 @@ class SolarSystemGlView @JvmOverloads constructor(
                     float alpha = mix(uColor.a, texel.a, uUseTexture);
                     float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
                     // Sun is the only directional light: the unlit hemisphere stays in shadow.
-                    float shade = mix(0.055 + diffuse * 0.945, 1.0, uEmissive);
+                    vec3 n = normalize(vNormal);
+                    float starlight = max(dot(n, normalize(uStarLight0)), 0.0) * 0.035
+                                    + max(dot(n, normalize(uStarLight1)), 0.0) * 0.025
+                                    + max(dot(n, normalize(uStarLight2)), 0.0) * 0.020;
+                    float shade = mix(0.035 + diffuse * 0.90 + starlight, 1.0, uEmissive);
+                    if (uPointSize > 1.0 && distance(gl_PointCoord, vec2(0.5)) > 0.5) discard;
                     gl_FragColor = vec4(base * shade, alpha);
                 }
             """.trimIndent()
@@ -145,6 +157,8 @@ class SolarSystemGlView @JvmOverloads constructor(
             textureHandle = GLES20.glGetUniformLocation(program, "uTexture")
             useTextureHandle = GLES20.glGetUniformLocation(program, "uUseTexture")
             emissiveHandle = GLES20.glGetUniformLocation(program, "uEmissive")
+            pointSizeHandle = GLES20.glGetUniformLocation(program, "uPointSize")
+            for (i in 0..2) starLightHandles[i] = GLES20.glGetUniformLocation(program, "uStarLight$i")
             val mesh = makeSphere(48, 32)
             vertexCount = mesh.first.size / 3
             sphere = ByteBuffer.allocateDirect(mesh.first.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -203,6 +217,10 @@ class SolarSystemGlView @JvmOverloads constructor(
             GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
 
             val maxOrbit = 1.55f
+            drawStarField()
+            // Decorative, non-interactive debris: main asteroid belt and Kuiper belt.
+            drawAsteroidBelt(0.84f, 1.00f, 420, yawRad, 0.95f)
+            drawAsteroidBelt(1.78f, 2.18f, 560, yawRad, 0.72f)
             // Orbital paths are real 3D ellipses.
             SolarBody.entries.filter { it != SolarBody.SUN }.forEach { body ->
                 drawOrbit(body.orbitRadius * maxOrbit, yawRad)
@@ -210,7 +228,8 @@ class SolarSystemGlView @JvmOverloads constructor(
             SolarBody.entries.forEach { body ->
                 val pos = bodyPosition(body, yawRad)
                 visibleBodyTargets.add(projectPoint(pos))
-                val radius = if (body == SolarBody.SUN) 0.17f else body.size * 2.5f
+                // Compressed real-diameter scale keeps all bodies visible in the scene.
+                val radius = body.size
                 drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN)
                 if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
                 body.moons.forEachIndexed { index, moonName ->
@@ -265,8 +284,20 @@ class SolarSystemGlView @JvmOverloads constructor(
             Matrix.scaleM(model, 0, radius, radius, radius)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            // Direction from this body's surface toward the Sun at the origin.
             val lightLength = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
             GLES20.glUniform3f(lightHandle, -x / lightLength, -y / lightLength, -z / lightLength)
+            val starPositions = arrayOf(
+                floatArrayOf(-5.2f, 3.1f, -4.4f),
+                floatArrayOf(4.8f, 2.7f, 5.0f),
+                floatArrayOf(3.6f, -4.2f, -5.1f)
+            )
+            starPositions.forEachIndexed { index, star ->
+                val sx = star[0] - x; val sy = star[1] - y; val sz = star[2] - z
+                val len = kotlin.math.sqrt(sx * sx + sy * sy + sz * sz).coerceAtLeast(0.0001f)
+                GLES20.glUniform3f(starLightHandles[index], sx / len, sy / len, sz / len)
+            }
+            GLES20.glUniform1f(pointSizeHandle, 1f)
             GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, 1f)
             GLES20.glUniform1f(useTextureHandle, if (textureId != 0) 1f else 0f)
             GLES20.glUniform1f(emissiveHandle, if (emissive) 1f else 0f)
@@ -334,6 +365,60 @@ class SolarSystemGlView @JvmOverloads constructor(
             GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
             bitmap.recycle()
             return ids[0]
+        }
+
+        private fun drawStarField() {
+            val count = 220
+            val vertices = FloatArray(count * 3)
+            val golden = Math.PI * (3.0 - kotlin.math.sqrt(5.0))
+            for (i in 0 until count) {
+                val y = 1f - 2f * (i + 0.5f) / count
+                val ring = kotlin.math.sqrt(1f - y * y)
+                val angle = golden * i
+                val distance = 7.0f + (i % 9) * 0.42f
+                vertices[i * 3] = (kotlin.math.cos(angle) * ring * distance).toFloat()
+                vertices[i * 3 + 1] = y * distance
+                vertices[i * 3 + 2] = (kotlin.math.sin(angle) * ring * distance).toFloat()
+            }
+            drawPointCloud(vertices, android.graphics.Color.rgb(205, 220, 255), 2.0f, 1f)
+            val bright = floatArrayOf(-5.2f, 3.1f, -4.4f, 4.8f, 2.7f, 5.0f, 3.6f, -4.2f, -5.1f)
+            drawPointCloud(bright, android.graphics.Color.rgb(180, 225, 255), 3.6f, 1f)
+        }
+
+        /** Decorative debris only: these points are deliberately excluded from hit testing. */
+        private fun drawAsteroidBelt(inner: Float, outer: Float, count: Int, yawRad: Float, alpha: Float) {
+            val vertices = FloatArray(count * 3)
+            for (i in 0 until count) {
+                val angle = i * 2.3999632f
+                val fraction = ((i * 73) % count).toFloat() / count
+                val radius = inner + (outer - inner) * fraction
+                val x = kotlin.math.cos(angle) * radius
+                val z = kotlin.math.sin(angle) * radius
+                vertices[i * 3] = x * kotlin.math.cos(yawRad) - z * kotlin.math.sin(yawRad)
+                vertices[i * 3 + 1] = kotlin.math.sin(i * 1.71f) * 0.018f
+                vertices[i * 3 + 2] = x * kotlin.math.sin(yawRad) + z * kotlin.math.cos(yawRad)
+            }
+            drawPointCloud(vertices, android.graphics.Color.rgb(145, 132, 118), 1.55f, alpha)
+        }
+
+        private fun drawPointCloud(vertices: FloatArray, color: Int, pointSize: Float, alpha: Float) {
+            val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(vertices).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+            GLES20.glDisableVertexAttribArray(uvHandle)
+            GLES20.glUniform1f(useTextureHandle, 0f)
+            GLES20.glUniform1f(emissiveHandle, 1f)
+            GLES20.glUniform1f(pointSizeHandle, pointSize)
+            GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, alpha)
+            Matrix.setIdentityM(model, 0)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, vertices.size / 3)
+            GLES20.glUniform1f(pointSizeHandle, 1f)
+            sphere.position(0); sphereUv.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glEnableVertexAttribArray(uvHandle)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
         private fun drawOrbit(radius: Float, yawRad: Float) {
