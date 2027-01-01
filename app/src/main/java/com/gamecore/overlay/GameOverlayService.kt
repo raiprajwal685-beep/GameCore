@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Environment
@@ -419,13 +420,18 @@ class GameOverlayService : Service() {
 
     private fun render(animate: Boolean = true) {
         entranceOn = animate && animationsOn()
+        val nextLayout = if (panelsOpen) activeLayout() else null
+        if (nextLayout == Overlay.FRAME && lastRenderedLayout != Overlay.FRAME) {
+            playFrameOpenSound()
+        }
+        lastRenderedLayout = nextLayout
         clearWindows()
         snap = controls.snapshot()
         syncMode()
-        if (!panelsOpen) {
+        if (nextLayout == null) {
             addTrigger()
         } else {
-            when (activeLayout()) {
+            when (nextLayout) {
                 Overlay.CORE -> buildCore()
                 Overlay.COMPACT -> addWindow(buildCompact(), Gravity.TOP or Gravity.START, dp(36), dp(28), true)
                 Overlay.X_MODE -> addWindow(buildXMode(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, false)
@@ -2110,6 +2116,8 @@ class GameOverlayService : Service() {
     /** The picture is decoded once per service run. Null when it cannot be read; the outline is then drawn from paths. */
     private var neonArt: Bitmap? = null
     private var frameNeon: NeonFrameView? = null
+    private var frameOpenPlayer: MediaPlayer? = null
+    private var lastRenderedLayout: Overlay? = null
 
     /** Set by a mode change so the rebuilt frame plays its light sweep. */
     private var frameFlare = false
@@ -2130,6 +2138,37 @@ class GameOverlayService : Service() {
      * on its two sides and the frame rate in the dome; a compact control strip with the three layout
      * buttons; and three tools on each lower cyan line, the last one opening the Toolbox.
      */
+    /** Plays one randomly selected opening sound whenever Neon Frame is entered. */
+    private fun playFrameOpenSound() {
+        releaseFrameOpenPlayer()
+        val sound = intArrayOf(R.raw.neon_open_1, R.raw.neon_open_2, R.raw.neon_open_3).random()
+        val player = runCatching { MediaPlayer.create(this, sound) }.getOrNull() ?: return
+        frameOpenPlayer = player
+        player.setOnCompletionListener { completed ->
+            if (frameOpenPlayer === completed) frameOpenPlayer = null
+            runCatching { completed.release() }
+        }
+        player.setOnErrorListener { failed, _, _ ->
+            if (frameOpenPlayer === failed) frameOpenPlayer = null
+            runCatching { failed.release() }
+            true
+        }
+        runCatching { player.start() }.onFailure {
+            if (frameOpenPlayer === player) frameOpenPlayer = null
+            runCatching { player.release() }
+        }
+    }
+
+    /** Stops and releases any previous opening sound so repeated opens never overlap. */
+    private fun releaseFrameOpenPlayer() {
+        val player = frameOpenPlayer ?: return
+        frameOpenPlayer = null
+        runCatching { player.setOnCompletionListener(null) }
+        runCatching { player.setOnErrorListener(null) }
+        runCatching { player.stop() }
+        runCatching { player.release() }
+    }
+
     private fun buildFrame() {
         val root = FrameLayout(this)
         root.tag = TAG_FRAME
@@ -3267,6 +3306,8 @@ class GameOverlayService : Service() {
         destroyed = true
         running = false
         handler.removeCallbacksAndMessages(null)
+        releaseFrameOpenPlayer()
+        lastRenderedLayout = null
         clearWindows()
         removeHud()
         morpher?.cancel()
