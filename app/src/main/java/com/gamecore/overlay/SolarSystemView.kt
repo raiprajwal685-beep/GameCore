@@ -392,10 +392,10 @@ class SolarSystemView @JvmOverloads constructor(
         canvas.drawText("\u2039", panelL + dp(10f), titleY, backPaint)
         val title = selectedMoon ?: body.label.uppercase()
         canvas.drawText(title.take(13).uppercase(), panelL + dp(30f), titleY, titlePaint)
-        val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR" else "PLANET"
+        val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR · 1,392,700 KM" else "PLANET · ${String.format("%,d", body.diameterKm.toInt())} KM"
         canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
         val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.9f).toInt(), 255, 190, 90); textSize = dp(8f); typeface = Typeface.DEFAULT_BOLD }
-        canvas.drawText("LIGHTING · SUN", panelL + dp(30f), titleY + dp(28f), lightingPaint)
+        canvas.drawText("SUN + DISTANT STAR LIGHT", panelL + dp(30f), titleY + dp(28f), lightingPaint)
         backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(48f))
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 100, 160, 255); textSize = dp(10f); typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
         toolHitRects.clear(); toolHitIds.clear(); moonHitRects.clear(); moonHitIds.clear()
@@ -734,59 +734,62 @@ class SolarSystemView @JvmOverloads constructor(
 enum class SolarBody(
     val label: String,
     val orbitRadius: Float,
-    val size: Float,
+    val diameterKm: Float,
     val orbitSpeed: Float,
     val color: Int,
     val tools: List<SolarTool>,
     val moons: List<String> = emptyList()
 ) {
+    // Real mean diameters are retained as data; fourth-root scaling compresses the
+    // Sun/planet ratio so every body remains visible on a phone display.
+    val size: Float get() = 0.06f * Math.pow((diameterKm / 12742f).toDouble(), 0.25).toFloat()
     SUN(
-        "Sun", 0f, 0.11f, 0f,
+        "Sun", 0f, 1392700f, 0f,
         Color.rgb(255, 200, 60),
         listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
-        "Mercury", 0.22f, 0.028f, 0.55f,
+        "Mercury", 0.22f, 4879f, 0.55f,
         Color.rgb(180, 170, 160),
         listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.FPS)
     ),
     VENUS(
-        "Venus", 0.32f, 0.038f, 0.42f,
+        "Venus", 0.32f, 12104f, 0.42f,
         Color.rgb(230, 190, 120),
         listOf(SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT)
     ),
     EARTH(
-        "Earth", 0.42f, 0.042f, 0.35f,
+        "Earth", 0.42f, 12742f, 0.35f,
         Color.rgb(70, 130, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT),
         listOf("Moon")
     ),
     MARS(
-        "Mars", 0.52f, 0.034f, 0.28f,
+        "Mars", 0.52f, 6779f, 0.28f,
         Color.rgb(210, 90, 60),
         listOf(SolarTool.BOOST, SolarTool.REPORT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.PING),
         listOf("Phobos", "Deimos")
     ),
     JUPITER(
-        "Jupiter", 0.68f, 0.065f, 0.18f,
+        "Jupiter", 0.68f, 139820f, 0.18f,
         Color.rgb(210, 160, 100),
         listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD),
         listOf("Io", "Europa", "Ganymede", "Callisto")
     ),
     SATURN(
-        "Saturn", 0.82f, 0.055f, 0.13f,
+        "Saturn", 0.82f, 116460f, 0.13f,
         Color.rgb(220, 200, 140),
         listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE, SolarTool.DND, SolarTool.VIBRATION, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Titan", "Enceladus", "Rhea", "Iapetus", "Dione", "Tethys", "Mimas")
     ),
     URANUS(
-        "Uranus", 0.93f, 0.04f, 0.09f,
+        "Uranus", 0.93f, 50724f, 0.09f,
         Color.rgb(120, 200, 210),
         listOf(SolarTool.DND, SolarTool.VIBRATION, SolarTool.MUTE, SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Miranda", "Ariel", "Umbriel", "Titania", "Oberon")
     ),
     NEPTUNE(
-        "Neptune", 1.04f, 0.039f, 0.075f,
+        "Neptune", 1.04f, 49244f, 0.075f,
         Color.rgb(70, 100, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
