@@ -189,6 +189,11 @@ class SolarSystemView @JvmOverloads constructor(
 
         if (zoomProgress < 0.95f) {
             updateHitTargets(cx, cy, min(w, h))
+            for ((index, body) in bodies.withIndex()) {
+                if (body == SolarBody.SUN) continue
+                labelPaint.alpha = 210
+                canvas.drawText(body.label, bodyCenters[index][0], bodyCenters[index][1] + dp(18f), labelPaint)
+            }
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
                 textSize = dp(9f)
@@ -218,7 +223,7 @@ class SolarSystemView @JvmOverloads constructor(
     }
 
     private fun updateHitTargets(cx: Float, cy: Float, size: Float) {
-        val maxOrbit = size * 0.42f
+        val maxOrbit = size * 0.71f
 
         for (body in bodies) {
             if (body == SolarBody.SUN) continue
