@@ -39,6 +39,7 @@ class SolarSystemView @JvmOverloads constructor(
     var onToolTapped: ((SolarTool) -> Unit)? = null
     var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
+    var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
 
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
@@ -198,10 +199,17 @@ class SolarSystemView @JvmOverloads constructor(
 
         if (zoomProgress < 0.95f) {
             updateHitTargets(cx, cy, min(w, h))
+            val projected = sceneBodyPositions?.invoke().orEmpty()
             for ((index, body) in bodies.withIndex()) {
                 if (body == SolarBody.SUN) continue
-                labelPaint.alpha = 210
-                canvas.drawText(body.label, bodyCenters[index][0], bodyCenters[index][1] + dp(18f), labelPaint)
+                val point = projected.getOrNull(index)
+                if (point != null && point.first.isFinite() && point.second.isFinite()) {
+                    bodyCenters[index][0] = point.first
+                    bodyCenters[index][1] = point.second
+                }
+                labelPaint.alpha = 225
+                val labelY = bodyCenters[index][1] - maxOf(dp(10f), bodyRadii[index] * 0.8f)
+                canvas.drawText(body.label, bodyCenters[index][0], labelY, labelPaint)
             }
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
