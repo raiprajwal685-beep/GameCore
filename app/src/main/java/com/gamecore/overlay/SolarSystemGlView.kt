@@ -14,6 +14,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Hardware-accelerated solar-system scene. All bodies are lit sphere meshes, not Canvas sprites. */
+data class SolarSceneMoonHit(val body: SolarBody, val moonName: String)
+
 class SolarSystemGlView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
@@ -28,9 +30,11 @@ class SolarSystemGlView @JvmOverloads constructor(
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
 
-    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float) {
-        sceneRenderer.update(yaw, pitch, zoom, focus, progress)
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon)
     }
+
+    fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? = sceneRenderer.hitTestMoon(x, y)
 
     private class SceneRenderer : Renderer {
         @Volatile private var yaw = 0f
@@ -38,6 +42,10 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var zoom = 1f
         @Volatile private var focusOrdinal = -1
         @Volatile private var focusProgress = 0f
+        @Volatile private var focusMoonName: String? = null
+        @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
+        private var viewportWidth = 1
+        private var viewportHeight = 1
 
         private var program = 0
         private var positionHandle = 0
@@ -55,12 +63,23 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
-        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float) {
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?) {
             yaw = y
             pitch = p
             zoom = z
             focusOrdinal = body?.ordinal ?: -1
             focusProgress = progress.coerceIn(0f, 1f)
+            focusMoonName = moon
+        }
+
+        fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? {
+            var nearest: SolarSceneMoonHit? = null
+            var best = 30f * 30f
+            for ((tx, ty, hit) in moonTargets) {
+                val dx = x - tx; val dy = y - ty; val d2 = dx * dx + dy * dy
+                if (d2 <= best) { best = d2; nearest = hit }
+            }
+            return nearest
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -101,6 +120,8 @@ class SolarSystemGlView @JvmOverloads constructor(
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
             GLES20.glViewport(0, 0, width, height)
+            viewportWidth = width
+            viewportHeight = height
             val ratio = width.toFloat() / height.coerceAtLeast(1)
             Matrix.perspectiveM(projection, 0, 48f, ratio, 0.1f, 80f)
         }
@@ -115,19 +136,22 @@ class SolarSystemGlView @JvmOverloads constructor(
             }
 
             val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
+            val pitchRad = Math.toRadians(pitch.toDouble()).toFloat()
             val selected = SolarBody.entries.getOrNull(focusOrdinal)
             val selectedPos = selected?.let { bodyPosition(it, yawRad) } ?: floatArrayOf(0f, 0f, 0f)
+            val moonIndex = selected?.moons?.indexOf(focusMoonName) ?: -1
+            val focusPos = if (selected != null && moonIndex >= 0) moonPosition(selected, moonIndex, selectedPos) else selectedPos
             val t = focusProgress
-            target[0] = selectedPos[0] * t
-            target[1] = selectedPos[1] * t
-            target[2] = selectedPos[2] * t
-            val baseDistance = 5.8f / zoom
-            val closeDistance = 1.25f / zoom
-            val distance = baseDistance + (closeDistance - baseDistance) * t
-            val cameraX = target[0] + sin(yawRad) * distance * 0.12f
-            val cameraY = target[1] + (pitch - 0.82f) * 2.4f * (1f - t) + 0.10f
-            Matrix.setLookAtM(view, 0, cameraX, cameraY, target[2] + distance, target[0], target[1], target[2], 0f, 1f, 0f)
+            target[0] = focusPos[0] * t; target[1] = focusPos[1] * t; target[2] = focusPos[2] * t
+            val distance = (5.8f + (1.25f - 5.8f) * t) / zoom
+            val horizontal = kotlin.math.cos(pitchRad) * distance
+            val cameraX = target[0] + sin(yawRad) * horizontal
+            val cameraY = target[1] + sin(pitchRad) * distance
+            val cameraZ = target[2] + kotlin.math.cos(yawRad) * horizontal
+            val up = if (kotlin.math.cos(pitchRad) >= 0f) 1f else -1f
+            Matrix.setLookAtM(view, 0, cameraX, cameraY, cameraZ, target[0], target[1], target[2], 0f, up, 0f)
             Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
+            val visibleMoonTargets = ArrayList<Triple<Float, Float, SolarSceneMoonHit>>()
 
             GLES20.glUseProgram(program)
             GLES20.glEnableVertexAttribArray(positionHandle)
@@ -145,16 +169,34 @@ class SolarSystemGlView @JvmOverloads constructor(
                 val radius = if (body == SolarBody.SUN) 0.17f else body.size * 2.5f
                 drawSphere(pos[0], pos[1], pos[2], radius, body.color)
                 if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
-                body.moons.forEachIndexed { index, _ ->
-                    val orbit = radius * (2.5f + index * 0.48f)
-                    val phase = angles[body.ordinal] * (1.6f + index * 0.19f) + index * 1.7f
-                    val mx = pos[0] + cos(phase) * orbit
-                    val my = pos[1] + sin(phase) * orbit * 0.35f
-                    val mz = pos[2] + sin(phase * 0.7f) * orbit * 0.55f
-                    drawSphere(mx, my, mz, maxOf(0.012f, radius * 0.105f), android.graphics.Color.rgb(185, 195, 210))
+                body.moons.forEachIndexed { index, moonName ->
+                    val moonPos = moonPosition(body, index, pos)
+                    val moonRadius = maxOf(0.012f, radius * 0.105f)
+                    drawSphere(moonPos[0], moonPos[1], moonPos[2], moonRadius, android.graphics.Color.rgb(185, 195, 210))
+                    projectHit(moonPos, visibleMoonTargets, SolarSceneMoonHit(body, moonName))
                 }
             }
+            moonTargets = visibleMoonTargets
             GLES20.glDisableVertexAttribArray(positionHandle)
+        }
+
+        private fun moonPosition(body: SolarBody, index: Int, parentPos: FloatArray): FloatArray {
+            val radius = if (body == SolarBody.SUN) 0.17f else body.size * 2.5f
+            val orbit = radius * (2.5f + index * 0.48f)
+            val phase = angles[body.ordinal] * (1.6f + index * 0.19f) + index * 1.7f
+            return floatArrayOf(parentPos[0] + cos(phase) * orbit, parentPos[1] + sin(phase) * orbit * 0.35f, parentPos[2] + sin(phase * 0.7f) * orbit * 0.55f)
+        }
+
+        private fun projectHit(pos: FloatArray, out: MutableList<Triple<Float, Float, SolarSceneMoonHit>>, hit: SolarSceneMoonHit) {
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, pos[0], pos[1], pos[2])
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            val clip = FloatArray(4)
+            Matrix.multiplyMV(clip, 0, mvp, 0, floatArrayOf(0f, 0f, 0f, 1f), 0)
+            if (clip[3] <= 0.05f) return
+            val sx = (clip[0] / clip[3] * 0.5f + 0.5f) * viewportWidth
+            val sy = (1f - (clip[1] / clip[3] * 0.5f + 0.5f)) * viewportHeight
+            out.add(Triple(sx, sy, hit))
         }
 
         private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
