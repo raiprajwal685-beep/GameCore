@@ -44,6 +44,7 @@ class SolarSystemView @JvmOverloads constructor(
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
     private var animatingZoom = false
+    private var animatingTravel = false
 
     private val bodies = SolarBody.entries.toTypedArray()
     private val angles = FloatArray(bodies.size) { it * 0.9f }
@@ -393,6 +394,8 @@ class SolarSystemView @JvmOverloads constructor(
         canvas.drawText(title.take(13).uppercase(), panelL + dp(30f), titleY, titlePaint)
         val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR" else "PLANET"
         canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
+        val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.9f).toInt(), 255, 190, 90); textSize = dp(8f); typeface = Typeface.DEFAULT_BOLD }
+        canvas.drawText("LIGHTING · SUN", panelL + dp(30f), titleY + dp(28f), lightingPaint)
         backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(48f))
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 100, 160, 255); textSize = dp(10f); typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
         toolHitRects.clear(); toolHitIds.clear(); moonHitRects.clear(); moonHitIds.clear()
@@ -589,6 +592,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (nextToolPageHitRect.contains(x, y)) {
                 playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((((zoomedBody?.tools?.size ?: 0) - 1).coerceAtLeast(0)) / 2); invalidate(); return true
             }
+            if (travelToBodyAt(x, y)) return true
             if (onSceneTap?.invoke(x, y) == true) return true
             return true
         }
@@ -625,6 +629,56 @@ class SolarSystemView @JvmOverloads constructor(
                 onPlanetTapped?.invoke(bodies[i])
                 return true
             }
+        }
+        return true
+    }
+
+    /** Travel between planets without closing the current tools panel. */
+    private fun travelToBodyAt(x: Float, y: Float): Boolean {
+        val current = zoomedBody ?: return false
+        val projected = sceneBodyPositions?.invoke().orEmpty()
+        var target: SolarBody? = null
+        var best = dp(28f) * dp(28f)
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            if (body == current || body == SolarBody.SUN) continue
+            val point = projected.getOrNull(index) ?: continue
+            if (!point.first.isFinite() || !point.second.isFinite()) continue
+            val dx = x - point.first
+            val dy = y - point.second
+            val distance = dx * dx + dy * dy
+            if (distance < best) { best = distance; target = body }
+        }
+        val destination = target ?: return false
+        if (animatingTravel) return true
+        animatingTravel = true
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1050L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { animator ->
+                val progress = animator.animatedValue as Float
+                if (progress >= 0.5f && zoomedBody != destination) {
+                    zoomedBody = destination
+                    selectedMoon = null
+                    showingMoons = false
+                    planetToolPage = 0
+                    moonToolPage = 0
+                    onPlanetTapped?.invoke(destination)
+                }
+                zoomProgress = if (progress < 0.5f) 1f - (progress / 0.5f) * 0.88f
+                    else 0.12f + ((progress - 0.5f) / 0.5f) * 0.88f
+                notifyScene()
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    zoomProgress = 1f
+                    animatingTravel = false
+                    notifyScene()
+                    invalidate()
+                }
+            })
+            start()
         }
         return true
     }
