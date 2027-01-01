@@ -134,6 +134,11 @@ class SolarSystemView @JvmOverloads constructor(
     private var moonBackHitRect = RectF()
     private var backHitRect = RectF()
     private var sunHitRadius = 0f
+    private var cameraYaw = 0f
+    private var cameraPitch = 0.82f
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var cameraDragging = false
 
     init {
         // A bounded canvas keeps the orbital overlay compact instead of expanding to the display.
@@ -142,7 +147,7 @@ class SolarSystemView @JvmOverloads constructor(
         isClickable = true
         bgPaint.shader = RadialGradient(
             0f, 0f, 800f,
-            intArrayOf(Color.rgb(6, 10, 24), Color.rgb(2, 4, 12)),
+            intArrayOf(Color.argb(96, 6, 10, 24), Color.argb(78, 2, 4, 12)),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -178,8 +183,17 @@ class SolarSystemView @JvmOverloads constructor(
             val scale = 1f - zoomProgress * 0.55f
             canvas.scale(scale, scale, cx, cy)
             canvas.translate(0f, -zoomProgress * h * 0.12f)
+            canvas.rotate(cameraYaw, cx, cy)
+            canvas.scale(1f, cameraPitch, cx, cy)
             drawOverview(canvas, cx, cy, min(w, h))
             canvas.restore()
+            val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(155, 190, 210, 240)
+                textSize = dp(9f)
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("DRAG TO ROTATE VIEW", cx, h - dp(18f), hintPaint)
         }
 
         if (zoomProgress > 0.05f) {
@@ -213,9 +227,14 @@ class SolarSystemView @JvmOverloads constructor(
 
         for ((i, body) in bodies.withIndex()) {
             val (x, y, radius) = bodyPosition(i, cx, cy, maxOrbit)
-            bodyCenters[i][0] = x
-            bodyCenters[i][1] = y
-            bodyRadii[i] = radius
+            val yaw = Math.toRadians(cameraYaw.toDouble())
+            val dx = x - cx
+            val dy = y - cy
+            val rotatedX = dx * cos(yaw).toFloat() - dy * sin(yaw).toFloat()
+            val rotatedY = (dx * sin(yaw).toFloat() + dy * cos(yaw).toFloat()) * cameraPitch
+            bodyCenters[i][0] = cx + rotatedX
+            bodyCenters[i][1] = cy + rotatedY
+            bodyRadii[i] = radius * maxOf(1f, cameraPitch)
 
             if (body == SolarBody.SUN) {
                 sunHitRadius = radius * 1.6f
@@ -366,7 +385,38 @@ class SolarSystemView @JvmOverloads constructor(
         canvas.drawText(desc, panelL + dp(12f), panelB - dp(12f), descPaint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action != MotionEvent.ACTION_UP) return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchX = event.x
+                lastTouchY = event.y
+                cameraDragging = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - lastTouchX
+                val dy = event.y - lastTouchY
+                if (zoomedBody == null && (cameraDragging || hypot(dx, dy) > dp(4f))) {
+                    cameraDragging = true
+                    cameraYaw = (cameraYaw + dx * 0.42f) % 360f
+                    cameraPitch = (cameraPitch - dy * 0.0035f).coerceIn(0.48f, 1.12f)
+                    invalidate()
+                }
+                lastTouchX = event.x
+                lastTouchY = event.y
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cameraDragging = false
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (cameraDragging) {
+                    cameraDragging = false
+                    return true
+                }
+            }
+            else -> return true
+        }
 
         val x = event.x
         val y = event.y
@@ -374,16 +424,13 @@ class SolarSystemView @JvmOverloads constructor(
         if (zoomedBody != null && zoomProgress > 0.7f) {
             if (backHitRect.contains(x, y)) {
                 playTap()
-                animateZoom(false)
-                onBackFromZoom?.invoke()
-                return true
-            }
-            if (backHitRect.contains(x, y)) {
-                playTap()
                 when {
                     selectedMoon != null -> selectedMoon = null
                     showingMoons -> showingMoons = false
-                    else -> { animateZoom(false); onBackFromZoom?.invoke() }
+                    else -> {
+                        animateZoom(false)
+                        onBackFromZoom?.invoke()
+                    }
                 }
                 invalidate()
                 return true
