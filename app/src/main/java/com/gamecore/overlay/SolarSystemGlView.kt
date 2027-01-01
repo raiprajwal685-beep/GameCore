@@ -1,0 +1,249 @@
+package com.gamecore.overlay
+
+import android.content.Context
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.util.AttributeSet
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Hardware-accelerated solar-system scene. All bodies are lit sphere meshes, not Canvas sprites. */
+class SolarSystemGlView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : GLSurfaceView(context, attrs) {
+
+    private val sceneRenderer = SceneRenderer()
+    init {
+        setEGLContextClientVersion(2)
+        setRenderer(sceneRenderer)
+        renderMode = RENDERMODE_CONTINUOUSLY
+        preserveEGLContextOnPause = true
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    }
+
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress)
+    }
+
+    private class SceneRenderer : Renderer {
+        @Volatile private var yaw = 0f
+        @Volatile private var pitch = 0.82f
+        @Volatile private var zoom = 1f
+        @Volatile private var focusOrdinal = -1
+        @Volatile private var focusProgress = 0f
+
+        private var program = 0
+        private var positionHandle = 0
+        private var mvpHandle = 0
+        private var colorHandle = 0
+        private var lightHandle = 0
+        private lateinit var sphere: FloatBuffer
+        private var vertexCount = 0
+        private val projection = FloatArray(16)
+        private val view = FloatArray(16)
+        private val model = FloatArray(16)
+        private val vp = FloatArray(16)
+        private val mvp = FloatArray(16)
+        private val target = FloatArray(3)
+        private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
+        private var lastNs = 0L
+
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float) {
+            yaw = y
+            pitch = p
+            zoom = z
+            focusOrdinal = body?.ordinal ?: -1
+            focusProgress = progress.coerceIn(0f, 1f)
+        }
+
+        override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+            GLES20.glClearColor(0f, 0f, 0f, 0.95f)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            val vertex = """
+                uniform mat4 uMvp;
+                attribute vec3 aPosition;
+                varying vec3 vNormal;
+                void main() {
+                    vNormal = normalize(aPosition);
+                    gl_Position = uMvp * vec4(aPosition, 1.0);
+                }
+            """.trimIndent()
+            val fragment = """
+                precision mediump float;
+                uniform vec4 uColor;
+                uniform vec3 uLight;
+                varying vec3 vNormal;
+                void main() {
+                    float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
+                    float shade = 0.20 + diffuse * 0.80;
+                    gl_FragColor = vec4(uColor.rgb * shade, uColor.a);
+                }
+            """.trimIndent()
+            program = linkProgram(vertex, fragment)
+            positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+            mvpHandle = GLES20.glGetUniformLocation(program, "uMvp")
+            colorHandle = GLES20.glGetUniformLocation(program, "uColor")
+            lightHandle = GLES20.glGetUniformLocation(program, "uLight")
+            val mesh = makeSphere(28, 20)
+            vertexCount = mesh.size / 3
+            sphere = ByteBuffer.allocateDirect(mesh.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            sphere.put(mesh).position(0)
+        }
+
+        override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+            GLES20.glViewport(0, 0, width, height)
+            val ratio = width.toFloat() / height.coerceAtLeast(1)
+            Matrix.perspectiveM(projection, 0, 48f, ratio, 0.1f, 80f)
+        }
+
+        override fun onDrawFrame(gl: GL10?) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            val now = System.nanoTime()
+            val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+            lastNs = now
+            SolarBody.entries.forEach { body ->
+                if (body != SolarBody.SUN) angles[body.ordinal] += body.orbitSpeed * dt
+            }
+
+            val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
+            val selected = SolarBody.entries.getOrNull(focusOrdinal)
+            val selectedPos = selected?.let { bodyPosition(it, yawRad) } ?: floatArrayOf(0f, 0f, 0f)
+            val t = focusProgress
+            target[0] = selectedPos[0] * t
+            target[1] = selectedPos[1] * t
+            target[2] = selectedPos[2] * t
+            val baseDistance = 5.8f / zoom
+            val closeDistance = 1.25f / zoom
+            val distance = baseDistance + (closeDistance - baseDistance) * t
+            val cameraX = target[0] + sin(yawRad) * distance * 0.12f
+            val cameraY = target[1] + (pitch - 0.82f) * 2.4f * (1f - t) + 0.10f
+            Matrix.setLookAtM(view, 0, cameraX, cameraY, target[2] + distance, target[0], target[1], target[2], 0f, 1f, 0f)
+            Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
+
+            GLES20.glUseProgram(program)
+            GLES20.glEnableVertexAttribArray(positionHandle)
+            sphere.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glUniform3f(lightHandle, -0.6f, 0.8f, 1.0f)
+
+            val maxOrbit = 1.55f
+            // Orbital paths are real 3D ellipses.
+            SolarBody.entries.filter { it != SolarBody.SUN }.forEach { body ->
+                drawOrbit(body.orbitRadius * maxOrbit, yawRad)
+            }
+            SolarBody.entries.forEach { body ->
+                val pos = bodyPosition(body, yawRad)
+                val radius = if (body == SolarBody.SUN) 0.17f else body.size * 2.5f
+                drawSphere(pos[0], pos[1], pos[2], radius, body.color)
+                if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
+                body.moons.forEachIndexed { index, _ ->
+                    val orbit = radius * (2.5f + index * 0.48f)
+                    val phase = angles[body.ordinal] * (1.6f + index * 0.19f) + index * 1.7f
+                    val mx = pos[0] + cos(phase) * orbit
+                    val my = pos[1] + sin(phase) * orbit * 0.35f
+                    val mz = pos[2] + sin(phase * 0.7f) * orbit * 0.55f
+                    drawSphere(mx, my, mz, maxOf(0.012f, radius * 0.105f), android.graphics.Color.rgb(185, 195, 210))
+                }
+            }
+            GLES20.glDisableVertexAttribArray(positionHandle)
+        }
+
+        private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
+            if (body == SolarBody.SUN) return floatArrayOf(0f, 0f, 0f)
+            val orbit = body.orbitRadius * 1.55f
+            val a = angles[body.ordinal]
+            val x = cos(a) * orbit
+            val z = sin(a) * orbit
+            val rx = x * cos(yawRad) - z * sin(yawRad)
+            val rz = x * sin(yawRad) + z * cos(yawRad)
+            return floatArrayOf(rx, sin(a * 0.7f) * 0.035f, rz)
+        }
+
+        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int) {
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, x, y, z)
+            Matrix.scaleM(model, 0, radius, radius, radius)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, 1f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+        }
+
+        private fun drawOrbit(radius: Float, yawRad: Float) {
+            // Draw a low-poly orbit using tiny spheres; stable on GLES 2 without line-width assumptions.
+            for (i in 0 until 96 step 3) {
+                val a = i * (Math.PI * 2.0 / 96.0).toFloat()
+                val x = cos(a) * radius
+                val z = sin(a) * radius
+                val rx = x * cos(yawRad) - z * sin(yawRad)
+                val rz = x * sin(yawRad) + z * cos(yawRad)
+                drawSphere(rx, 0f, rz, 0.006f, android.graphics.Color.rgb(38, 62, 88))
+            }
+        }
+
+        private fun drawSaturnRing(x: Float, y: Float, z: Float, r: Float) {
+            for (i in 0 until 120 step 2) {
+                val a = i * (Math.PI * 2.0 / 120.0).toFloat()
+                drawSphere(x + cos(a) * r * 1.8f, y + sin(a) * r * 0.30f, z + sin(a) * r * 0.55f, r * 0.045f, android.graphics.Color.rgb(190, 165, 115))
+            }
+        }
+
+        private fun makeSphere(slices: Int, stacks: Int): FloatArray {
+            val out = ArrayList<Float>()
+            for (stack in 0 until stacks) {
+                val lat0 = Math.PI * (-0.5 + stack.toDouble() / stacks)
+                val lat1 = Math.PI * (-0.5 + (stack + 1).toDouble() / stacks)
+                for (slice in 0 until slices) {
+                    val lon0 = 2.0 * Math.PI * slice / slices
+                    val lon1 = 2.0 * Math.PI * (slice + 1) / slices
+                    val p0 = spherePoint(lat0, lon0)
+                    val p1 = spherePoint(lat1, lon0)
+                    val p2 = spherePoint(lat1, lon1)
+                    val p3 = spherePoint(lat0, lon1)
+                    listOf(p0, p1, p2, p0, p2, p3).forEach { out.addAll(it.toList()) }
+                }
+            }
+            return out.toFloatArray()
+        }
+
+        private fun spherePoint(lat: Double, lon: Double) = floatArrayOf(
+            (cos(lat) * cos(lon)).toFloat(),
+            sin(lat).toFloat(),
+            (cos(lat) * sin(lon)).toFloat()
+        )
+
+        private fun linkProgram(vertex: String, fragment: String): Int {
+            val vs = compile(GLES20.GL_VERTEX_SHADER, vertex)
+            val fs = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+            return GLES20.glCreateProgram().also {
+                GLES20.glAttachShader(it, vs)
+                GLES20.glAttachShader(it, fs)
+                GLES20.glLinkProgram(it)
+                val status = IntArray(1)
+                GLES20.glGetProgramiv(it, GLES20.GL_LINK_STATUS, status, 0)
+                check(status[0] == GLES20.GL_TRUE) { "Solar OpenGL program link failed: " + GLES20.glGetProgramInfoLog(it) }
+                GLES20.glDeleteShader(vs)
+                GLES20.glDeleteShader(fs)
+            }
+        }
+
+        private fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source)
+            GLES20.glCompileShader(shader)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+            check(status[0] == GLES20.GL_TRUE) { "Solar OpenGL shader compile failed: " + GLES20.glGetShaderInfoLog(shader) }
+            return shader
+        }
+    }
+}
