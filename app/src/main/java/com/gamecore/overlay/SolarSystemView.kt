@@ -133,8 +133,19 @@ class SolarSystemView @JvmOverloads constructor(
     private val toolHitIds = ArrayList<SolarTool>()
     private val moonHitRects = ArrayList<RectF>()
     private val moonHitIds = ArrayList<String>()
+    private val moonSubTools = listOf(
+        SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH,
+        SolarTool.COUNTER, SolarTool.BOOST, SolarTool.FPS, SolarTool.PING,
+        SolarTool.LOCK_HUD, SolarTool.REPORT, SolarTool.FLASH, SolarTool.ROTATION,
+        SolarTool.MAX_BRIGHT, SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE,
+        SolarTool.DND, SolarTool.VIBRATION
+    )
     private var showingMoons = false
     private var selectedMoon: String? = null
+    private var planetToolPage = 0
+    private var moonToolPage = 0
+    private val previousToolPageHitRect = RectF()
+    private val nextToolPageHitRect = RectF()
     private var moonBackHitRect = RectF()
     private var backHitRect = RectF()
     private var sunHitRadius = 0f
@@ -181,6 +192,7 @@ class SolarSystemView @JvmOverloads constructor(
     fun openMoonFromScene(body: SolarBody, moonName: String) {
         zoomedBody = body
         selectedMoon = moonName
+        moonToolPage = 0
         showingMoons = false
         if (zoomProgress == 0f) animateZoom(true) else notifyScene()
         invalidate()
@@ -384,11 +396,37 @@ class SolarSystemView @JvmOverloads constructor(
         backHitRect.set(panelL, panelT, panelL + dp(120f), panelT + dp(48f))
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 100, 160, 255); textSize = dp(10f); typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
         toolHitRects.clear(); toolHitIds.clear(); moonHitRects.clear(); moonHitIds.clear()
+        previousToolPageHitRect.setEmpty(); nextToolPageHitRect.setEmpty()
         if (selectedMoon != null) {
-            canvas.drawText("MOON", panelL + dp(14f), panelT + dp(62f), headerPaint)
-            val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.8f).toInt(), 190, 210, 240); textSize = dp(10f) }
-            canvas.drawText("Selected moon of " + body.label, panelL + dp(14f), panelT + dp(94f), infoPaint)
-            canvas.drawText("Moon details and tools come later.", panelL + dp(14f), panelT + dp(112f), infoPaint)
+            canvas.drawText("MOON SUBTOOLS", panelL + dp(14f), panelT + dp(62f), headerPaint)
+            val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.8f).toInt(), 190, 210, 240); textSize = dp(9f) }
+            canvas.drawText("Satellite of " + body.label, panelL + dp(14f), panelT + dp(78f), infoPaint)
+            val pageSize = 3
+            val pageCount = (moonSubTools.size + pageSize - 1) / pageSize
+            moonToolPage = moonToolPage.coerceIn(0, pageCount - 1)
+            val start = moonToolPage * pageSize
+            val end = minOf(start + pageSize, moonSubTools.size)
+            val rowH = dp(24f)
+            var rowY = panelT + dp(94f)
+            for (tool in moonSubTools.subList(start, end)) {
+                val row = RectF(panelL + dp(8f), rowY, panelR - dp(8f), rowY + rowH)
+                toolHitRects.add(RectF(row)); toolHitIds.add(tool)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180) }
+                canvas.drawRoundRect(row, dp(4f), dp(4f), bg)
+                toolLabelPaint.alpha = alpha; toolValuePaint.alpha = alpha
+                canvas.drawText(tool.label, row.left + dp(8f), row.centerY() + dp(3.5f), toolLabelPaint)
+                canvas.drawText("\u203A", row.right - dp(12f), row.centerY() + dp(3.5f), toolValuePaint)
+                rowY += rowH + dp(3f)
+            }
+            val navY = panelB - dp(38f)
+            previousToolPageHitRect.set(panelL + dp(8f), navY, panelL + dp(70f), navY + dp(24f))
+            nextToolPageHitRect.set(panelR - dp(70f), navY, panelR - dp(8f), navY + dp(24f))
+            val navPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 150, 190, 240); textSize = dp(9f); textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+            canvas.drawRoundRect(previousToolPageHitRect, dp(4f), dp(4f), panelStrokePaint)
+            canvas.drawRoundRect(nextToolPageHitRect, dp(4f), dp(4f), panelStrokePaint)
+            canvas.drawText("PREV", previousToolPageHitRect.centerX(), previousToolPageHitRect.centerY() + dp(3f), navPaint)
+            canvas.drawText("NEXT", nextToolPageHitRect.centerX(), nextToolPageHitRect.centerY() + dp(3f), navPaint)
+            canvas.drawText("${moonToolPage + 1}/$pageCount", (panelL + panelR) / 2f, navY + dp(15f), navPaint)
         } else if (showingMoons) {
             canvas.drawText("MOONS · " + body.moons.size, panelL + dp(14f), panelT + dp(62f), headerPaint)
             moonBackHitRect.set(panelL + dp(8f), panelT + dp(48f), panelR - dp(8f), panelT + dp(70f))
@@ -405,9 +443,14 @@ class SolarSystemView @JvmOverloads constructor(
             }
         } else {
             canvas.drawText("TOOLS", panelL + dp(14f), panelT + dp(62f), headerPaint)
-            val rowH = dp(27f)
+            val pageSize = 3
+            val pageCount = (body.tools.size + pageSize - 1) / pageSize
+            planetToolPage = if (pageCount == 0) 0 else planetToolPage.coerceIn(0, pageCount - 1)
+            val start = planetToolPage * pageSize
+            val end = minOf(start + pageSize, body.tools.size)
+            val rowH = dp(24f)
             var rowY = panelT + dp(76f)
-            for (tool in body.tools) {
+            for (tool in body.tools.subList(start, end)) {
                 val row = RectF(panelL + dp(8f), rowY, panelR - dp(8f), rowY + rowH)
                 toolHitRects.add(RectF(row)); toolHitIds.add(tool)
                 val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.25f).toInt(), 40, 90, 180) }
@@ -415,10 +458,21 @@ class SolarSystemView @JvmOverloads constructor(
                 toolLabelPaint.alpha = alpha; toolValuePaint.alpha = alpha
                 canvas.drawText(tool.label, row.left + dp(8f), row.centerY() + dp(3.5f), toolLabelPaint)
                 canvas.drawText("\u203A", row.right - dp(12f), row.centerY() + dp(3.5f), toolValuePaint)
-                rowY += rowH + dp(4f)
+                rowY += rowH + dp(3f)
+            }
+            if (pageCount > 1) {
+                val navY = panelT + dp(76f) + pageSize * dp(27f)
+                previousToolPageHitRect.set(panelL + dp(8f), navY, panelL + dp(70f), navY + dp(22f))
+                nextToolPageHitRect.set(panelR - dp(70f), navY, panelR - dp(8f), navY + dp(22f))
+                val navPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 150, 190, 240); textSize = dp(8f); textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+                canvas.drawRoundRect(previousToolPageHitRect, dp(4f), dp(4f), panelStrokePaint)
+                canvas.drawRoundRect(nextToolPageHitRect, dp(4f), dp(4f), panelStrokePaint)
+                canvas.drawText("PREV", previousToolPageHitRect.centerX(), previousToolPageHitRect.centerY() + dp(3f), navPaint)
+                canvas.drawText("NEXT", nextToolPageHitRect.centerX(), nextToolPageHitRect.centerY() + dp(3f), navPaint)
+                canvas.drawText("${planetToolPage + 1}/$pageCount", (panelL + panelR) / 2f, navY + dp(14f), navPaint)
             }
             if (body.moons.isNotEmpty()) {
-                val moonRow = RectF(panelL + dp(8f), rowY + dp(2f), panelR - dp(8f), rowY + dp(29f))
+                val moonRow = RectF(panelL + dp(8f), panelB - dp(34f), panelR - dp(8f), panelB - dp(8f))
                 moonBackHitRect.set(moonRow)
                 val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.32f).toInt(), 30, 110, 125) }
                 canvas.drawRoundRect(moonRow, dp(4f), dp(4f), bg)
@@ -504,12 +558,21 @@ class SolarSystemView @JvmOverloads constructor(
                 return true
             }
             if (selectedMoon != null) {
+                for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
+                    playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
+                }
+                if (previousToolPageHitRect.contains(x, y)) {
+                    playTap(); moonToolPage = (moonToolPage - 1).coerceAtLeast(0); invalidate(); return true
+                }
+                if (nextToolPageHitRect.contains(x, y)) {
+                    playTap(); moonToolPage = (moonToolPage + 1).coerceAtMost((moonSubTools.size - 1) / 3); invalidate(); return true
+                }
                 if (onSceneTap?.invoke(x, y) == true) return true
                 return true
             }
             if (showingMoons) {
                 for (i in moonHitRects.indices) if (moonHitRects[i].contains(x, y)) {
-                    playTap(); selectedMoon = moonHitIds[i]; invalidate(); return true
+                    playTap(); selectedMoon = moonHitIds[i]; moonToolPage = 0; invalidate(); return true
                 }
                 if (onSceneTap?.invoke(x, y) == true) return true
                 return true
@@ -519,6 +582,12 @@ class SolarSystemView @JvmOverloads constructor(
             }
             for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
                 playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
+            }
+            if (previousToolPageHitRect.contains(x, y)) {
+                playTap(); planetToolPage = (planetToolPage - 1).coerceAtLeast(0); invalidate(); return true
+            }
+            if (nextToolPageHitRect.contains(x, y)) {
+                playTap(); planetToolPage = (planetToolPage + 1).coerceAtMost((body.tools.size - 1).coerceAtLeast(0) / 3); invalidate(); return true
             }
             if (onSceneTap?.invoke(x, y) == true) return true
             return true
@@ -531,6 +600,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= sunHitRadius) {
                 playTap()
                 zoomedBody = SolarBody.SUN
+                planetToolPage = 0
                 showingMoons = false
                 selectedMoon = null
                 animateZoom(true)
@@ -547,6 +617,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= bodyRadii[i] * 1.8f) {
                 playTap()
                 zoomedBody = bodies[i]
+                planetToolPage = 0
                 showingMoons = false
                 selectedMoon = null
                 animateZoom(true)
@@ -618,55 +689,54 @@ enum class SolarBody(
     SUN(
         "Sun", 0f, 0.11f, 0f,
         Color.rgb(255, 200, 60),
-        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER)
+        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
         "Mercury", 0.22f, 0.028f, 0.55f,
         Color.rgb(180, 170, 160),
-        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD)
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.FPS)
     ),
     VENUS(
         "Venus", 0.32f, 0.038f, 0.42f,
         Color.rgb(230, 190, 120),
-        listOf(SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER)
+        listOf(SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT)
     ),
     EARTH(
         "Earth", 0.42f, 0.042f, 0.35f,
         Color.rgb(70, 130, 220),
-        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD),
+        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT),
         listOf("Moon")
     ),
     MARS(
         "Mars", 0.52f, 0.034f, 0.28f,
         Color.rgb(210, 90, 60),
-        listOf(SolarTool.BOOST, SolarTool.REPORT),
+        listOf(SolarTool.BOOST, SolarTool.REPORT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.PING),
         listOf("Phobos", "Deimos")
     ),
     JUPITER(
         "Jupiter", 0.68f, 0.065f, 0.18f,
         Color.rgb(210, 160, 100),
-        listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT),
+        listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD),
         listOf("Io", "Europa", "Ganymede", "Callisto")
     ),
     SATURN(
         "Saturn", 0.82f, 0.055f, 0.13f,
         Color.rgb(220, 200, 140),
-        listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE),
+        listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE, SolarTool.DND, SolarTool.VIBRATION, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Titan", "Enceladus", "Rhea", "Iapetus", "Dione", "Tethys", "Mimas")
     ),
     URANUS(
         "Uranus", 0.93f, 0.04f, 0.09f,
         Color.rgb(120, 200, 210),
-        listOf(SolarTool.DND, SolarTool.VIBRATION),
+        listOf(SolarTool.DND, SolarTool.VIBRATION, SolarTool.MUTE, SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Miranda", "Ariel", "Umbriel", "Titania", "Oberon")
     ),
     NEPTUNE(
         "Neptune", 1.04f, 0.039f, 0.075f,
         Color.rgb(70, 100, 220),
-        emptyList(),
+        listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
-    )
-}
+    )}
 
 enum class SolarTool(val label: String) {
     MODE_CHANGER("Performance Mode"),
