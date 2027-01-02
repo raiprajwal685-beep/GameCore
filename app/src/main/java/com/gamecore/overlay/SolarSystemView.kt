@@ -40,7 +40,6 @@ class SolarSystemView @JvmOverloads constructor(
     var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float, SolarBody?, SolarBody?, Float, Float) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
     var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
-    var sceneStarPositions: (() -> List<Pair<String, Pair<Float, Float>>>)? = null
 
     private var zoomedBody: SolarBody? = null
     private var pendingVisitBody: SolarBody? = null
