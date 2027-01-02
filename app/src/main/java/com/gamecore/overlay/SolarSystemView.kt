@@ -238,6 +238,13 @@ class SolarSystemView @JvmOverloads constructor(
         if (zoomProgress > 0.05f) drawZoomed(canvas, w, h, zoomProgress)
 
         val occupiedLabels = ArrayList<RectF>()
+        val panelRect = if (zoomProgress > 0.05f) {
+            val panelW = min(w * 0.72f, dp(320f))
+            val panelH = h * 0.90f
+            val panelL = dp(10f)
+            val panelT = (h - panelH) / 2f
+            RectF(panelL, panelT, panelL + panelW, panelT + panelH)
+        } else null
         for ((index, body) in bodies.withIndex()) {
             labelPaint.alpha = 225
             val textWidth = labelPaint.measureText(body.label)
@@ -254,6 +261,7 @@ class SolarSystemView @JvmOverloads constructor(
             val labelRect = candidates.firstOrNull { candidate ->
                 candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
                     candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
+                    (panelRect == null || !RectF.intersects(panelRect, candidate)) &&
                     occupiedLabels.none { RectF.intersects(it, candidate) }
             }
             if (labelRect != null) {
