@@ -19,3 +19,10 @@ Source file collection: https://github.com/Tarasteed/SpaceObjects/tree/master/pu
 ## Scope note
 
 The current source collection provides dedicated global maps for the nine satellites listed above. Other moons in GameCore's selection remain rendered with the existing shaded fallback until suitable global maps are available; no unrelated moon image is presented as an authentic map.
+
+
+## Dwarf planet textures
+
+- Pluto: NASA New Horizons global color mosaic (PIA11707), credited to NASA/JHUAPL/SwRI. This is spacecraft-derived surface imagery.
+- Eris, Haumea and Makemake: Solar System Scope fictional equirectangular surface maps, CC BY 4.0. These are artistic visualizations informed by limited observational data, not actual close-range surface photographs or complete mapped terrain.
+- All four source images are converted to WebP at build time with the source pixel dimensions retained.
