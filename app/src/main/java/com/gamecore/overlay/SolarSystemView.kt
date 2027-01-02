@@ -833,67 +833,72 @@ class SolarSystemView @JvmOverloads constructor(
 
 enum class SolarBody(
     val label: String,
+    // orbitRadius is the phone-friendly overview projection; AU/eccentricity below are physical data.
     val orbitRadius: Float,
     val diameterKm: Float,
-    val orbitSpeed: Float,
+    val semiMajorAxisAu: Float,
+    val orbitalPeriodDays: Float,
+    val orbitalEccentricity: Float,
     val color: Int,
     val tools: List<SolarTool>,
     val moons: List<String> = emptyList()
 ) {
+    val orbitSpeed: Float
+        get() = if (orbitalPeriodDays <= 0f) 0f else 0.20f * 365.256f / orbitalPeriodDays
     SUN(
-        "Sun", 0f, 1392700f, 0f,
+        "Sun", 0f, 1392700f, 0f, 0f, 0f,
         Color.rgb(255, 200, 60),
         listOf(SolarTool.MODE_CHANGER, SolarTool.SOLAR_ROTATION, SolarTool.LAYOUT_SWITCHER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
-        "Mercury", 0.22f, 4879f, 0.83f,
+        "Mercury", 0.22f, 4879f, 0.387f, 87.969f, 0.2056f,
         Color.rgb(180, 170, 160),
         listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.FPS)
     ),
     VENUS(
-        "Venus", 0.32f, 12104f, 0.324f,
+        "Venus", 0.32f, 12104f, 0.723f, 224.701f, 0.0068f,
         Color.rgb(230, 190, 120),
         listOf(SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT)
     ),
     EARTH(
-        "Earth", 0.42f, 12742f, 0.20f,
+        "Earth", 0.42f, 12742f, 1.000f, 365.256f, 0.0167f,
         Color.rgb(70, 130, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.LOCK_HUD, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.REPORT),
         listOf("Moon")
     ),
     MARS(
-        "Mars", 0.52f, 6779f, 0.106f,
+        "Mars", 0.52f, 6779f, 1.524f, 686.980f, 0.0934f,
         Color.rgb(210, 90, 60),
         listOf(SolarTool.BOOST, SolarTool.REPORT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.PING),
         listOf("Phobos", "Deimos")
     ),
     JUPITER(
-        "Jupiter", 0.68f, 139820f, 0.0168f,
+        "Jupiter", 0.68f, 139820f, 5.203f, 4332.59f, 0.0489f,
         Color.rgb(210, 160, 100),
         listOf(SolarTool.FLASH, SolarTool.ROTATION, SolarTool.MAX_BRIGHT, SolarTool.FPS, SolarTool.SCREENSHOT, SolarTool.RECORD),
         listOf("Io", "Europa", "Ganymede", "Callisto")
     ),
     SATURN(
-        "Saturn", 0.82f, 116460f, 0.0068f,
+        "Saturn", 0.82f, 116460f, 9.537f, 10759.22f, 0.0565f,
         Color.rgb(220, 200, 140),
         listOf(SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.MUTE, SolarTool.DND, SolarTool.VIBRATION, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Titan", "Enceladus", "Rhea", "Iapetus", "Dione", "Tethys", "Mimas")
     ),
     URANUS(
-        "Uranus", 0.93f, 50724f, 0.0024f,
+        "Uranus", 0.93f, 50724f, 19.191f, 30688.5f, 0.0457f,
         Color.rgb(120, 200, 210),
         listOf(SolarTool.DND, SolarTool.VIBRATION, SolarTool.MUTE, SolarTool.VOLUME, SolarTool.BRIGHTNESS, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("Miranda", "Ariel", "Umbriel", "Titania", "Oberon")
     ),
     NEPTUNE(
-        "Neptune", 1.04f, 49244f, 0.0012f,
+        "Neptune", 1.04f, 49244f, 30.070f, 60182f, 0.0113f,
         Color.rgb(70, 100, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
     );
 
-    // Real mean diameters are retained as data; fourth-root scaling compresses the
-    // Sun/planet ratio so every body remains visible on a phone display.
+    // Real mean diameters, semi-major axes, orbital periods and eccentricities are stored above.
+    // This separate render radius is an overview-only presentation scale, not a physical measurement.
     val size: Float get() = 0.06f * Math.pow((diameterKm / 12742f).toDouble(), 0.25).toFloat()
 }
 
