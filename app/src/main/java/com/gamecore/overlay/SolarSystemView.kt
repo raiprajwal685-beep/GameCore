@@ -237,9 +237,9 @@ class SolarSystemView @JvmOverloads constructor(
             }
         }
 
-        // Floating body and star labels are disabled to keep the scene clean and stable.
-        if (pendingVisitBody != null) drawVisitPrompt(canvas, w, h, pendingVisitBody!!)
+        if (zoomProgress > 0.05f) drawZoomed(canvas, w, h, zoomProgress)
 
+        // Floating body and star labels are disabled to keep the scene clean and stable.
         if (zoomProgress < 0.95f) {
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
@@ -249,6 +249,7 @@ class SolarSystemView @JvmOverloads constructor(
             }
             canvas.drawText("DRAG TO ROTATE  ·  PINCH TO ZOOM", cx, h - dp(18f), hintPaint)
         }
+        if (pendingVisitBody != null) drawVisitPrompt(canvas, w, h, pendingVisitBody!!)
     }
 
     private fun drawGrid(canvas: Canvas, w: Float, h: Float) {
