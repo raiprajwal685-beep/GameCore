@@ -904,6 +904,30 @@ enum class SolarBody(
         Color.rgb(70, 100, 220),
         listOf(SolarTool.FPS, SolarTool.PING, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.COUNTER, SolarTool.VOLUME, SolarTool.BRIGHTNESS),
         listOf("Triton", "Proteus", "Nereid")
+    ),
+    PLUTO(
+        "Pluto", 1.15f, 2376.6f, 39.482f, 90560f, 0.2488f,
+        Color.rgb(190, 155, 125),
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH, SolarTool.FPS),
+        listOf("Charon", "Styx", "Nix", "Kerberos", "Hydra")
+    ),
+    ERIS(
+        "Eris", 1.32f, 2326f, 67.78f, 203830f, 0.44068f,
+        Color.rgb(205, 205, 200),
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH),
+        listOf("Dysnomia")
+    ),
+    HAUMEA(
+        "Haumea", 1.19f, 1595f, 43.13f, 103774f, 0.191f,
+        Color.rgb(205, 190, 170),
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH),
+        listOf("Hi'iaka", "Namaka")
+    ),
+    MAKEMAKE(
+        "Makemake", 1.23f, 1430f, 45.43f, 111845f, 0.159f,
+        Color.rgb(190, 125, 100),
+        listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH),
+        listOf("MK2")
     );
 
     // The Sun/planet radius ratio follows the real mean diameters. A tiny display floor keeps
