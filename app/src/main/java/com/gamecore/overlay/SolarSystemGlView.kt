@@ -33,8 +33,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
 
-    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f, travelFrom: SolarBody? = null, travelTo: SolarBody? = null, travelProgress: Float = 0f) {
-        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress)
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f, travelFrom: SolarBody? = null, travelTo: SolarBody? = null, travelProgress: Float = 0f, bodyRotation: Float = 0f) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress, bodyRotation)
     }
 
     fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? = sceneRenderer.hitTestMoon(x, y)
@@ -55,6 +55,7 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var travelFromOrdinal = -1
         @Volatile private var travelToOrdinal = -1
         @Volatile private var travelProgress = 0f
+        @Volatile private var focusedBodyRotation = 0f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
         @Volatile private var starTargets: List<Pair<String, Pair<Float, Float>>> = emptyList()
@@ -100,7 +101,7 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
-        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float, travelFrom: SolarBody?, travelTo: SolarBody?, travelT: Float) {
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float, travelFrom: SolarBody?, travelTo: SolarBody?, travelT: Float, bodyRotation: Float) {
             yaw = y
             pitch = p
             zoom = z
@@ -112,6 +113,7 @@ class SolarSystemGlView @JvmOverloads constructor(
             travelFromOrdinal = travelFrom?.ordinal ?: -1
             travelToOrdinal = travelTo?.ordinal ?: -1
             travelProgress = travelT.coerceIn(0f, 1f)
+            focusedBodyRotation = bodyRotation
         }
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
@@ -171,7 +173,7 @@ class SolarSystemGlView @JvmOverloads constructor(
                     float starlight = max(dot(n, normalize(uStarLight0)), 0.0) * 0.035
                                     + max(dot(n, normalize(uStarLight1)), 0.0) * 0.025
                                     + max(dot(n, normalize(uStarLight2)), 0.0) * 0.020;
-                    float shade = mix(0.035 + diffuse * 0.90 + starlight, 1.0, uEmissive);
+                    float shade = mix(0.12 + diffuse * 0.95 + starlight, 1.0, uEmissive);
                     if (uPointSize > 1.0 && distance(gl_PointCoord, vec2(0.5)) > 0.5) discard;
                     gl_FragColor = vec4(base * shade, alpha);
                 }
@@ -283,7 +285,7 @@ class SolarSystemGlView @JvmOverloads constructor(
                 visibleBodyTargets.add(projectPoint(pos))
                 // Compressed real-diameter scale keeps all bodies visible in the scene.
                 val radius = body.size
-                drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN)
+                drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN, if (body.ordinal == focusOrdinal && focusProgress > 0.7f) focusedBodyRotation else 0f)
                 if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
                 body.moons.forEachIndexed { index, moonName ->
                     val moonPos = moonPosition(body, index, pos)
@@ -368,9 +370,10 @@ class SolarSystemGlView @JvmOverloads constructor(
             )
         }
 
-        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false) {
+        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false, rotationDegrees: Float = 0f) {
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, x, y, z)
+            if (rotationDegrees != 0f) Matrix.rotateM(model, 0, rotationDegrees, 0f, 1f, 0f)
             Matrix.scaleM(model, 0, radius, radius, radius)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
@@ -510,7 +513,7 @@ class SolarSystemGlView @JvmOverloads constructor(
                     vertices[offset + 3 + axis] = b[axis]
                 }
             }
-            drawLineSegments(vertices, android.graphics.Color.rgb(75, 115, 155), 0.42f)
+            drawLineSegments(vertices, android.graphics.Color.rgb(115, 175, 235), 0.88f)
         }
 
         private fun drawLineSegments(vertices: FloatArray, color: Int, alpha: Float) {
@@ -525,7 +528,7 @@ class SolarSystemGlView @JvmOverloads constructor(
             Matrix.setIdentityM(model, 0)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
-            GLES20.glLineWidth(1f)
+            GLES20.glLineWidth(1.7f)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertices.size / 3)
             sphere.position(0); sphereUv.position(0)
             GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
