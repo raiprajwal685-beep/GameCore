@@ -92,6 +92,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val vp = FloatArray(16)
         private val mvp = FloatArray(16)
         private val target = FloatArray(3)
+        private val barycenterOffset = FloatArray(3)
+        private val sunWorldPosition = FloatArray(3)
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
@@ -210,6 +212,7 @@ class SolarSystemGlView @JvmOverloads constructor(
 
             val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
             val pitchRad = Math.toRadians(pitch.toDouble()).toFloat()
+            updateBarycenter(yawRad)
             val selected = SolarBody.entries.getOrNull(focusOrdinal)
             val selectedPos = selected?.let { bodyPosition(it, yawRad) } ?: floatArrayOf(0f, 0f, 0f)
             val moonIndex = selected?.moons?.indexOf(focusMoonName) ?: -1
@@ -297,7 +300,27 @@ class SolarSystemGlView @JvmOverloads constructor(
             return overviewRadius + (distanceScaledForCloseView - overviewRadius) * focusProgress
         }
 
-        private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
+        private fun updateBarycenter(yawRad: Float) {
+            var weightedX = 0.0
+            var weightedY = 0.0
+            var weightedZ = 0.0
+            var totalMass = SolarBody.SUN.massKg
+            SolarBody.entries.forEach { body ->
+                if (body == SolarBody.SUN) return@forEach
+                val position = heliocentricPosition(body, yawRad)
+                val mass = body.massKg
+                weightedX += position[0] * mass
+                weightedY += position[1] * mass
+                weightedZ += position[2] * mass
+                totalMass += mass
+            }
+            barycenterOffset[0] = (-weightedX / totalMass).toFloat()
+            barycenterOffset[1] = (-weightedY / totalMass).toFloat()
+            barycenterOffset[2] = (-weightedZ / totalMass).toFloat()
+            barycenterOffset.copyInto(sunWorldPosition)
+        }
+
+        private fun heliocentricPosition(body: SolarBody, yawRad: Float): FloatArray {
             if (body == SolarBody.SUN) return floatArrayOf(0f, 0f, 0f)
             val a = angles[body.ordinal]
             val eccentricity = body.orbitalEccentricity
@@ -310,6 +333,15 @@ class SolarSystemGlView @JvmOverloads constructor(
             return floatArrayOf(rx, sin(a * 0.7f) * 0.035f, rz)
         }
 
+        private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
+            val heliocentric = heliocentricPosition(body, yawRad)
+            return floatArrayOf(
+                heliocentric[0] + barycenterOffset[0],
+                heliocentric[1] + barycenterOffset[1],
+                heliocentric[2] + barycenterOffset[2]
+            )
+        }
+
         private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false) {
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, x, y, z)
@@ -317,8 +349,11 @@ class SolarSystemGlView @JvmOverloads constructor(
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
             // Direction from this body's surface toward the Sun at the origin.
-            val lightLength = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
-            GLES20.glUniform3f(lightHandle, -x / lightLength, -y / lightLength, -z / lightLength)
+            val lightX = sunWorldPosition[0] - x
+            val lightY = sunWorldPosition[1] - y
+            val lightZ = sunWorldPosition[2] - z
+            val lightLength = kotlin.math.sqrt(lightX * lightX + lightY * lightY + lightZ * lightZ).coerceAtLeast(0.0001f)
+            GLES20.glUniform3f(lightHandle, lightX / lightLength, lightY / lightLength, lightZ / lightLength)
             val starPositions = arrayOf(
                 floatArrayOf(-5.2f, 3.1f, -4.4f),
                 floatArrayOf(4.8f, 2.7f, 5.0f),
@@ -516,9 +551,9 @@ class SolarSystemGlView @JvmOverloads constructor(
                     (1f + eccentricity * cos(a))
                 val x = cos(a) * radius
                 val z = sin(a) * radius
-                vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad)
-                vertices[i * 3 + 1] = 0f
-                vertices[i * 3 + 2] = x * sin(yawRad) + z * cos(yawRad)
+                vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad) + barycenterOffset[0]
+                vertices[i * 3 + 1] = barycenterOffset[1]
+                vertices[i * 3 + 2] = x * sin(yawRad) + z * cos(yawRad) + barycenterOffset[2]
             }
             drawLineLoop(vertices, android.graphics.Color.rgb(38, 62, 88), 0.58f)
         }
