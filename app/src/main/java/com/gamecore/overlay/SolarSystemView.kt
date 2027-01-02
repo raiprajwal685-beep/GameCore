@@ -334,7 +334,10 @@ class SolarSystemView @JvmOverloads constructor(
         }
         val a = angles[index]
         val eccentricity = body.orbitalEccentricity
-        val r = body.orbitRadius * maxOrbit * (1f - eccentricity * eccentricity) /
+        val overviewRadius = body.orbitRadius * maxOrbit
+        val physicalDistanceRadius = body.semiMajorAxisAu * 0.15f
+        val renderedRadius = overviewRadius + (physicalDistanceRadius - overviewRadius) * zoomProgress
+        val r = renderedRadius * (1f - eccentricity * eccentricity) /
             (1f + eccentricity * cos(a))
         val x = cx + cos(a) * r
         val y = cy + sin(a) * r * 0.72f
