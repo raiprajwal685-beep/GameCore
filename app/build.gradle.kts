@@ -91,7 +91,8 @@ val downloadSolarTextures by tasks.registering {
         rawDir.mkdirs()
         sourceDir.mkdirs()
         solarTextureSources.forEach { (webpName, sourceUrl) ->
-            val sourceFile = File(sourceDir, webpName.removeSuffix(".webp") + ".source")
+            val sourceExtension = sourceUrl.substringBefore("?").substringAfterLast(".", "img").lowercase()
+            val sourceFile = File(sourceDir, webpName.removeSuffix(".webp") + "." + sourceExtension)
             if (!sourceFile.exists() || sourceFile.length() == 0L) {
                 val connection = URL(sourceUrl).openConnection().apply {
                     connectTimeout = 20_000
