@@ -1,5 +1,6 @@
 package com.gamecore.perf
 
+import com.gamecore.booster.ClockTuning
 import com.gamecore.booster.GameModeCommands
 import java.util.concurrent.TimeUnit
 
@@ -24,6 +25,11 @@ object PerfCommands {
     const val DIAG = "diag"
     /** Which app is in front, read from the system's own activity and window dumps (no Usage access needed). */
     const val FOREGROUND = "foreground"
+    /**
+     * The hardware check: every CPU cluster's and the GPU's current, minimum and maximum clock and
+     * governor, and the screen's refresh settings. Files are only read, never written.
+     */
+    const val HW_CHECK = "hw_check"
 
     data class Result(val ok: Boolean, val text: String)
 
@@ -138,8 +144,24 @@ object PerfCommands {
         "dumpsys activity activities 2>/dev/null | grep -m4 ResumedActivity; " +
             "dumpsys window 2>/dev/null | grep -m3 -E 'mCurrentFocus|mFocusedApp'"
 
+    /**
+     * Fixed text, no argument. The same folders the clock tuning looks at, but only `cat` is used on
+     * them, plus the read-only refresh-rate probe.
+     */
+    private val hwCheckScript: String by lazy {
+        "for p in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do [ -d \"\$p\" ] || continue; echo \"@@hwcpu \$p\"; " +
+            "for f in scaling_cur_freq scaling_min_freq scaling_max_freq cpuinfo_max_freq scaling_governor; do " +
+            "echo \"\$f=\$(cat \"\$p/\$f\" 2>/dev/null)\"; done; done; " +
+            "for d in /sys/class/devfreq/*; do [ -d \"\$d\" ] || continue; case \"\${d##*/}\" in " +
+            "*gpu*|*mali*|*kgsl*|*bifrost*|*valhall*) ;; *) continue;; esac; echo \"@@hwgpu \$d\"; " +
+            "for f in cur_freq min_freq max_freq governor; do echo \"\$f=\$(cat \"\$d/\$f\" 2>/dev/null)\"; done; " +
+            "echo \"available_frequencies=\$(cat \"\$d/available_frequencies\" 2>/dev/null)\"; done; " +
+            ClockTuning.REFRESH_PROBE
+    }
+
     /** The command as an argument list for a plain process (Shizuku), or null when rejected. */
     fun argv(probeId: String, argument: String): List<String>? = when (probeId) {
+        HW_CHECK -> listOf("sh", "-c", hwCheckScript)
         CPU_GPU -> listOf("sh", "-c", cpuGpuScript)
         SF_LAYERS -> listOf("dumpsys", "SurfaceFlinger", "--list")
         SF_FLIPS -> listOf("service", "call", "SurfaceFlinger", "1013")
@@ -152,6 +174,7 @@ object PerfCommands {
 
     /** The same command as one string for `su -c`, with the layer name single-quoted. */
     fun rootLine(probeId: String, argument: String): String? = when (probeId) {
+        HW_CHECK -> hwCheckScript
         CPU_GPU -> cpuGpuScript
         SF_LAYERS -> "dumpsys SurfaceFlinger --list"
         SF_FLIPS -> "service call SurfaceFlinger 1013"

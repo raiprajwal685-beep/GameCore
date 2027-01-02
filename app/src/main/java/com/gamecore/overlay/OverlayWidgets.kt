@@ -149,6 +149,8 @@ internal object OverlayIcons {
     const val CLOSE = "M6 6l12 12 M18 6L6 18"
     const val LOCK = "M7 11V8a5 5 0 0 1 10 0v3 M6 11h12v9H6z M12 14.5v2"
     const val REPORT = "M7 3h7l4 4v14H7z M14 3v4h4 M9.5 12h5 M9.5 15.5h5"
+    /** A chip with pins on every side, for the hardware check. */
+    const val CHIP = "M8 8h8v8H8z M10 3v3 M14 3v3 M10 18v3 M14 18v3 M3 10h3 M3 14h3 M18 10h3 M18 14h3"
 }
 
 /** Corner-cut rectangle as a polygon in reference (dp) coordinates. */

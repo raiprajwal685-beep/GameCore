@@ -61,6 +61,7 @@ import com.gamecore.capture.ScreenRecorderService
 import com.gamecore.data.local.ManualClassificationStore
 import com.gamecore.R
 import com.gamecore.data.models.AppCategory
+import com.gamecore.perf.HardwareCheck
 import com.gamecore.perf.PerfCommands
 import com.gamecore.perf.PerfReading
 import com.gamecore.perf.PerfSampler
@@ -207,7 +208,8 @@ class GameOverlayService : Service() {
         ROTATION("Rotation lock", "Rotation", OverlayIcons.ROTATE, false),
         MAX_BRIGHT("Max brightness", "Max light", OverlayIcons.BRIGHT_MAX, false),
         LOCK_HUD("Lock readout", "Lock", OverlayIcons.LOCK, false),
-        REPORT("Readout report", "Report", OverlayIcons.REPORT, false)
+        REPORT("Readout report", "Report", OverlayIcons.REPORT, false),
+        HARDWARE("Hardware check", "Hardware", OverlayIcons.CHIP, false)
     }
 
     private enum class Toggle(val label: String, val short: String, val icon: String) {
@@ -722,6 +724,7 @@ class GameOverlayService : Service() {
         Tool.MAX_BRIGHT -> controls.isMaxBrightness()
         Tool.LOCK_HUD -> hudLocked
         Tool.SCREENSHOT, Tool.BOOST, Tool.REPORT -> false
+        Tool.HARDWARE -> hardwareCard != null && picker === hardwareCard
     }
 
     private fun onTool(tool: Tool) {
@@ -750,6 +753,7 @@ class GameOverlayService : Service() {
             }
             Tool.LOCK_HUD -> toggleHudLock()
             Tool.REPORT -> copyReadoutReport()
+            Tool.HARDWARE -> showHardwareCheck()
             Tool.MAX_BRIGHT -> {
                 if (controls.toggleMaxBrightness()) {
                     toast(if (controls.isMaxBrightness()) "Brightness at maximum" else "Brightness restored")
@@ -1102,6 +1106,109 @@ class GameOverlayService : Service() {
         lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         lp.alpha = if (locked) HUD_LOCKED_ALPHA else 1f
+    }
+
+    // Hardware check ---------------------------------------------------------------------------
+
+    private var hardwareCard: View? = null
+    private var hardwareBody: TextView? = null
+
+    /**
+     * A window that proves what the CPU, GPU and screen are really doing: every clock is read back
+     * from the phone (not from what GameCore asked for) every few seconds while the window is open.
+     * Open it before and after changing the mode and the numbers should move.
+     */
+    private fun showHardwareCheck() {
+        val reopening = picker != null && picker === hardwareCard
+        if (picker != null) dismissPicker()
+        if (reopening) return
+        val metrics = resources.displayMetrics
+        val screenH = (metrics.heightPixels / metrics.density).toInt()
+        val w = HARDWARE_W
+        val h = minOf(HARDWARE_H, screenH - 24).coerceAtLeast(200)
+        val card = glassCard(w, h)
+        card.put(tv("HARDWARE CHECK", 11f, Pal.CRIMSON_LIGHT, true, 0.2f), 16, 14, 150, 16)
+        val report = chip("REPORT", 72, 26, 9.5f)
+        report.setOnClickListener { copyReadoutReport() }
+        card.put(report, w - 124, 9, 72, 26)
+        val close = CircleIconButton(this, OverlayIcons.CLOSE, "Close the hardware check", 28)
+        close.setOnClickListener { dismissPicker() }
+        card.put(close, w - 40, 8, 28, 28)
+        val body = TextView(this)
+        body.textSize = 11.5f
+        body.setTextColor(Color.WHITE)
+        body.setLineSpacing(dpf(3f), 1f)
+        body.setPadding(dp(16), dp(4), dp(16), dp(14))
+        body.text = "Reading the phone..."
+        card.put(scrollOf(body), 0, 44, w, h - 44)
+        hardwareCard = card
+        hardwareBody = body
+        showPopup(card)
+        readHardware(card)
+    }
+
+    /** One read on the worker, then the window is redrawn and the next read is scheduled, while it is still open. */
+    @Suppress("DEPRECATION")
+    private fun readHardware(card: View) {
+        perfWorker.execute {
+            val reply = runCatching { perfSampler.hardwareCheck() }
+                .getOrElse { PerfCommands.Result(false, it.javaClass.simpleName + " " + it.message.orEmpty()) }
+            val snapshot = if (reply.ok) runCatching { HardwareCheck.parse(reply.text) }.getOrNull() else null
+            val saved = runCatching { booster.savedClocks() }.getOrDefault(emptyList())
+            val mode = runCatching { GameCoreSettings(this).load().selectedMode.label }.getOrNull()
+            val stamp = java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date())
+            val note = if (snapshot != null) "Read from the phone at $stamp. Updates every few seconds." else reply.text.take(120)
+            handler.post {
+                if (destroyed || picker !== card) return@post
+                val liveHz = runCatching { windows.defaultDisplay.refreshRate }.getOrNull()
+                val lines = HardwareCheck.lines(snapshot, liveHz, saved, mode, perf.gpuMhz, note)
+                hardwareBody?.text = hardwareText(lines)
+                handler.postDelayed({ if (!destroyed && picker === card) readHardware(card) }, HARDWARE_REFRESH_MS)
+            }
+        }
+    }
+
+    private fun hardwareText(lines: List<HardwareCheck.Line>): CharSequence {
+        val good = Color.rgb(96, 220, 140)
+        val warn = Color.rgb(255, 190, 86)
+        val sb = SpannableStringBuilder()
+        fun colour(start: Int, color: Int, bold: Boolean) {
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (bold) sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (line in lines) {
+            if (line.kind == HardwareCheck.Kind.HEADING && sb.isNotEmpty()) sb.append('\n')
+            if (sb.isNotEmpty()) sb.append('\n')
+            val start = sb.length
+            when (line.kind) {
+                HardwareCheck.Kind.HEADING -> {
+                    sb.append(line.label.uppercase())
+                    colour(start, Pal.CRIMSON_LIGHT, true)
+                }
+                HardwareCheck.Kind.ROW, HardwareCheck.Kind.GOOD, HardwareCheck.Kind.WARN -> {
+                    val valueColor = when (line.kind) {
+                        HardwareCheck.Kind.GOOD -> good
+                        HardwareCheck.Kind.WARN -> warn
+                        else -> Color.WHITE
+                    }
+                    if (line.value.isEmpty()) {
+                        sb.append(line.label)
+                        colour(start, valueColor, false)
+                    } else {
+                        sb.append(line.label).append("  ")
+                        colour(start, Pal.MUTED, false)
+                        val valueStart = sb.length
+                        sb.append(line.value)
+                        colour(valueStart, valueColor, true)
+                    }
+                }
+                HardwareCheck.Kind.NOTE -> {
+                    sb.append(if (line.value.isEmpty()) line.label else line.label + "  " + line.value)
+                    colour(start, Pal.MUTED, false)
+                }
+            }
+        }
+        return sb
     }
 
     /**
@@ -1530,6 +1637,10 @@ class GameOverlayService : Service() {
     private fun dismissPicker() {
         val view = picker ?: return
         picker = null
+        if (view === hardwareCard) {
+            hardwareCard = null
+            hardwareBody = null
+        }
         runCatching { windows.removeView(view) }
         roots.remove(view)
         // A popup that registered live readouts (the Toolbox) drops them with itself, so they
@@ -1951,11 +2062,11 @@ class GameOverlayService : Service() {
         y += 18
         tools.forEachIndexed { index, tool ->
             val tile = toolTile(tool, tileW.toFloat(), tileH.toFloat(), 10f)
-            // The timer opens its own list of times, which needs this window out of the way.
-            if (tool == Tool.TIMER) {
+            // The timer and hardware check open their own windows, which needs this one out of the way.
+            if (tool == Tool.TIMER || tool == Tool.HARDWARE) {
                 tile.setOnClickListener {
                     dismissPicker()
-                    onTool(Tool.TIMER)
+                    onTool(tool)
                 }
             }
             body.put(tile, left + (index % 4) * (tileW + gap), y + (index / 4) * (tileH + gap), tileW, tileH)
@@ -3357,6 +3468,9 @@ class GameOverlayService : Service() {
         private const val FRAME_GROUP_W = 96
         private const val TOOLBOX_W = 372
         private const val TOOLBOX_H = 430
+        private const val HARDWARE_W = 372
+        private const val HARDWARE_H = 420
+        private const val HARDWARE_REFRESH_MS = 2500L
         private const val ORBIT_RING = 96
         private const val RAIL_W = 38
         private const val FLY_W = 196

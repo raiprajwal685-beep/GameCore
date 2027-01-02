@@ -126,6 +126,9 @@ class BoosterEngine(context: Context) {
     /** One-off memory trim, used by the overlay Boost button. Blocking: worker thread only. */
     fun boostNow(): BoostReport = BoostReport(activePackage(), null, listOf(memoryStep()))
 
+    /** The clock minimums GameCore wrote and has not yet put back: file, value before, value set. */
+    fun savedClocks(): List<ClockTuning.Saved> = ClockTuning.decode(prefs.getString(CLOCK_SNAP, null))
+
     /**
      * Undoes everything start() changed. Blocking. Call from a worker thread. If Game Mode could
      * not be reset (no Shizuku or root right now) the reset stays pending and is retried by
