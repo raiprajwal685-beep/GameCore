@@ -227,6 +227,9 @@ class SolarSystemView @JvmOverloads constructor(
             if (point != null && point.first.isFinite() && point.second.isFinite()) {
                 bodyCenters[index][0] = point.first
                 bodyCenters[index][1] = point.second
+            } else {
+                bodyCenters[index][0] = Float.NaN
+                bodyCenters[index][1] = Float.NaN
             }
         }
 
