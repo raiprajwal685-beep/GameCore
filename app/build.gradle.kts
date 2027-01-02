@@ -10,8 +10,8 @@ android {
         applicationId = "com.gamecore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "1.0.38"
+        versionCode = 41
+        versionName = "1.0.40"
     }
     sourceSets {
         getByName("main") {
@@ -56,45 +56,58 @@ android {
 // Download compact, offline-bundled surface maps for the native OpenGL solar scene.
 // Planet maps are Solar System Scope CC BY 4.0; satellite maps are NASA/USGS mission imagery.
 val solarTextureSources = listOf(
-    "tex_sun.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_sun.jpg",
-    "tex_mercury.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_mercury.jpg",
-    "tex_venus.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_venus_surface.jpg",
-    "tex_earth.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_earth_daymap.jpg",
-    "tex_mars.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_mars.jpg",
-    "tex_jupiter.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_jupiter.jpg",
-    "tex_saturn.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_saturn.jpg",
-    "tex_uranus.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_uranus.jpg",
-    "tex_neptune.jpg" to "https://cloud.solarsystemscope.com/textures/download/2k_neptune.jpg",
-    "tex_saturn_ring.png" to "https://cloud.solarsystemscope.com/textures/download/2k_saturn_ring_alpha.png",
-    "tex_moon.jpg" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/8k_moon.jpg",
-    "tex_phobos.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Phobos.png",
-    "tex_deimos.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Deimos.png",
-    "tex_io.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Io.png",
-    "tex_europa.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Europa.png",
-    "tex_ganymede.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/2k_Ganymede.png",
-    "tex_callisto.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Callisto.png",
-    "tex_titan.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/2k_Titan.png",
-    "tex_triton.png" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Tritton.png"
+    "tex_sun.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_sun.jpg",
+    "tex_mercury.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_mercury.jpg",
+    "tex_venus.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_venus_surface.jpg",
+    "tex_earth.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_earth_daymap.jpg",
+    "tex_mars.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_mars.jpg",
+    "tex_jupiter.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_jupiter.jpg",
+    "tex_saturn.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_saturn.jpg",
+    "tex_uranus.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_uranus.jpg",
+    "tex_neptune.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_neptune.jpg",
+    "tex_saturn_ring.webp" to "https://cloud.solarsystemscope.com/textures/download/2k_saturn_ring_alpha.png",
+    "tex_moon.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/8k_moon.jpg",
+    "tex_phobos.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Phobos.png",
+    "tex_deimos.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Deimos.png",
+    "tex_io.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Io.png",
+    "tex_europa.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Europa.png",
+    "tex_ganymede.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/2k_Ganymede.png",
+    "tex_callisto.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Callisto.png",
+    "tex_titan.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/2k_Titan.png",
+    "tex_triton.webp" to "https://raw.githubusercontent.com/Tarasteed/SpaceObjects/master/public/textures/4k_Tritton.png"
 )
 val solarTextureOutput = layout.buildDirectory.dir("generated/solar-textures/res/raw")
+val solarTextureDownloads = layout.buildDirectory.dir("solar-texture-source")
 val downloadSolarTextures by tasks.registering {
     outputs.dir(solarTextureOutput)
     doLast {
         val rawDir = solarTextureOutput.get().asFile
+        val sourceDir = solarTextureDownloads.get().asFile
+        rawDir.deleteRecursively()
         rawDir.mkdirs()
-        solarTextureSources.forEach { (fileName, sourceUrl) ->
-            val destination = File(rawDir, fileName)
-            if (!destination.exists() || destination.length() == 0L) {
+        sourceDir.mkdirs()
+        solarTextureSources.forEach { (webpName, sourceUrl) ->
+            val sourceFile = File(sourceDir, webpName.removeSuffix(".webp") + ".source")
+            if (!sourceFile.exists() || sourceFile.length() == 0L) {
                 val connection = URL(sourceUrl).openConnection().apply {
                     connectTimeout = 20_000
                     readTimeout = 90_000
                     setRequestProperty("User-Agent", "GameCore-Android")
                 }
                 connection.getInputStream().use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
+                    sourceFile.outputStream().use { output -> input.copyTo(output) }
                 }
             }
-            check(destination.length() > 0L) { "Solar texture download failed: $fileName" }
+            check(sourceFile.length() > 0L) { "Solar texture download failed: $webpName" }
+            val destination = File(rawDir, webpName)
+            val process = ProcessBuilder(
+                "cwebp", "-quiet", "-q", "95", "-m", "6", "-metadata", "none",
+                sourceFile.absolutePath, "-o", destination.absolutePath
+            ).redirectErrorStream(true).start()
+            val converterOutput = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0 && destination.length() > 0L) {
+                "WebP conversion failed for $webpName: $converterOutput"
+            }
         }
     }
 }
