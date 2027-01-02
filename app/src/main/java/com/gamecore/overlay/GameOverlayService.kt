@@ -2392,6 +2392,7 @@ class GameOverlayService : Service() {
             glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed)
         }
         solar.sceneBodyPositions = { glScene.projectedBodyPositions() }
+        solar.sceneStarPositions = { glScene.projectedStarLabels() }
         solar.onSceneTap = { x, y ->
             val hit = glScene.hitTestMoon(x, y)
             if (hit != null) {
