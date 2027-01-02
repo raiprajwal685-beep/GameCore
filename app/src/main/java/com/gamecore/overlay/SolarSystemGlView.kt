@@ -33,8 +33,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
 
-    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null) {
-        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon)
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed)
     }
 
     fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? = sceneRenderer.hitTestMoon(x, y)
@@ -48,6 +48,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var focusOrdinal = -1
         @Volatile private var focusProgress = 0f
         @Volatile private var focusMoonName: String? = null
+        @Volatile private var rotationPaused = false
+        @Volatile private var rotationSpeed = 1f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
         private var viewportWidth = 1
@@ -81,13 +83,15 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
-        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?) {
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float) {
             yaw = y
             pitch = p
             zoom = z
             focusOrdinal = body?.ordinal ?: -1
             focusProgress = progress.coerceIn(0f, 1f)
             focusMoonName = moon
+            rotationPaused = paused
+            rotationSpeed = speed.coerceIn(0.25f, 8f)
         }
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
@@ -184,8 +188,10 @@ class SolarSystemGlView @JvmOverloads constructor(
             val now = System.nanoTime()
             val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
             lastNs = now
-            SolarBody.entries.forEach { body ->
-                if (body != SolarBody.SUN) angles[body.ordinal] += body.orbitSpeed * dt
+            if (!rotationPaused) {
+                SolarBody.entries.forEach { body ->
+                    if (body != SolarBody.SUN) angles[body.ordinal] += body.orbitSpeed * dt * rotationSpeed
+                }
             }
 
             val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
