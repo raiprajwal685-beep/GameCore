@@ -95,26 +95,47 @@ val downloadSolarTextures by tasks.registering {
             val sourceFile = File(sourceDir, webpName.removeSuffix(".webp") + "." + sourceExtension)
             // Never trust a previous source download: failed HTTP responses or interrupted
             // transfers can leave a non-empty but invalid image in the build directory.
-            sourceFile.delete()
-            val connection = URL(sourceUrl).openConnection().apply {
-                connectTimeout = 20_000
-                readTimeout = 90_000
-                setRequestProperty("User-Agent", "GameCore-Android")
-            }
-            connection.getInputStream().use { input ->
-                sourceFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            check(sourceFile.exists() && sourceFile.length() > 0L) {
-                "Solar texture download failed: $webpName from $sourceUrl"
-            }
             val destination = File(rawDir, webpName)
-            val process = ProcessBuilder(
-                "cwebp", "-quiet", "-q", "95", "-m", "6", "-metadata", "none",
-                sourceFile.absolutePath, "-o", destination.absolutePath
-            ).redirectErrorStream(true).start()
-            val converterOutput = process.inputStream.bufferedReader().use { it.readText() }
-            check(process.waitFor() == 0 && destination.length() > 0L) {
-                "WebP conversion failed for $webpName: $converterOutput"
+            var converted = false
+            var lastFailure = "no conversion attempt completed"
+            // Texture hosts occasionally return a short error page or an interrupted response.
+            // Retry the download and conversion together instead of treating a non-empty response
+            // as a valid image. Keep the original source dimensions and the high-quality encoder.
+            repeat(3) { attempt ->
+                if (!converted) {
+                    sourceFile.delete()
+                    destination.delete()
+                    try {
+                        val connection = URL(sourceUrl).openConnection().apply {
+                            connectTimeout = 20_000
+                            readTimeout = 90_000
+                            setRequestProperty("User-Agent", "GameCore-Android")
+                        }
+                        connection.getInputStream().use { input ->
+                            sourceFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        check(sourceFile.exists() && sourceFile.length() > 0L) {
+                            "empty download from $sourceUrl"
+                        }
+                        val process = ProcessBuilder(
+                            "cwebp", "-quiet", "-q", "95", "-m", "6", "-metadata", "none",
+                            sourceFile.absolutePath, "-o", destination.absolutePath
+                        ).redirectErrorStream(true).start()
+                        val converterOutput = process.inputStream.bufferedReader().use { it.readText() }
+                        val exitCode = process.waitFor()
+                        if (exitCode == 0 && destination.exists() && destination.length() > 0L) {
+                            converted = true
+                        } else {
+                            lastFailure = "cwebp exit $exitCode: $converterOutput"
+                        }
+                    } catch (failure: Exception) {
+                        lastFailure = failure.javaClass.simpleName + ": " + failure.message.orEmpty()
+                    }
+                    if (!converted && attempt < 2) Thread.sleep(1500L)
+                }
+            }
+            check(converted) {
+                "WebP conversion failed for $webpName after 3 download attempts: $lastFailure"
             }
         }
     }
