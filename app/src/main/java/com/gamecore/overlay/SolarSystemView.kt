@@ -220,63 +220,72 @@ class SolarSystemView @JvmOverloads constructor(
 
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
 
+        if (zoomProgress < 0.95f) updateHitTargets(cx, cy, min(w, h))
+        val projected = sceneBodyPositions?.invoke().orEmpty()
+        for ((index, _) in bodies.withIndex()) {
+            val point = projected.getOrNull(index)
+            if (point != null && point.first.isFinite() && point.second.isFinite()) {
+                bodyCenters[index][0] = point.first
+                bodyCenters[index][1] = point.second
+            }
+        }
+
+        // Draw the information panel first; projected labels are layered above it and remain
+        // attached to their 3D objects during close-up views and planet-to-planet travel.
+        if (zoomProgress > 0.05f) drawZoomed(canvas, w, h, zoomProgress)
+
+        val occupiedLabels = ArrayList<RectF>()
+        for ((index, body) in bodies.withIndex()) {
+            labelPaint.alpha = 225
+            val textWidth = labelPaint.measureText(body.label)
+            val anchorX = bodyCenters[index][0]
+            val anchorY = bodyCenters[index][1]
+            if (!anchorX.isFinite() || !anchorY.isFinite()) continue
+            val gap = maxOf(dp(10f), bodyRadii[index] * 0.8f)
+            val candidates = listOf(
+                RectF(anchorX - textWidth / 2f, anchorY - gap - dp(14f), anchorX + textWidth / 2f, anchorY - gap),
+                RectF(anchorX - textWidth / 2f, anchorY + gap, anchorX + textWidth / 2f, anchorY + gap + dp(14f)),
+                RectF(anchorX - bodyRadii[index] - textWidth - dp(5f), anchorY - dp(7f), anchorX - bodyRadii[index] - dp(5f), anchorY + dp(7f)),
+                RectF(anchorX + bodyRadii[index] + dp(5f), anchorY - dp(7f), anchorX + bodyRadii[index] + textWidth + dp(5f), anchorY + dp(7f))
+            )
+            val labelRect = candidates.firstOrNull { candidate ->
+                candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
+                    candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
+                    occupiedLabels.none { RectF.intersects(it, candidate) }
+            }
+            if (labelRect != null) {
+                occupiedLabels.add(labelRect)
+                canvas.drawText(body.label, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
+            }
+        }
+        val bodyTextSize = labelPaint.textSize
+        val bodyTextColor = labelPaint.color
+        labelPaint.textSize = dp(8f)
+        labelPaint.color = Color.argb(190, 175, 205, 235)
+        sceneStarPositions?.invoke().orEmpty().forEach { (name, point) ->
+            val sx = point.first
+            val sy = point.second
+            if (!sx.isFinite() || !sy.isFinite()) return@forEach
+            val textWidth = labelPaint.measureText(name)
+            val candidates = listOf(
+                RectF(sx - textWidth / 2f, sy - dp(17f), sx + textWidth / 2f, sy - dp(3f)),
+                RectF(sx - textWidth / 2f, sy + dp(4f), sx + textWidth / 2f, sy + dp(18f)),
+                RectF(sx + dp(5f), sy - dp(7f), sx + textWidth + dp(5f), sy + dp(7f))
+            )
+            val labelRect = candidates.firstOrNull { candidate ->
+                candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
+                    candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
+                    occupiedLabels.none { RectF.intersects(it, candidate) }
+            }
+            if (labelRect != null) {
+                occupiedLabels.add(labelRect)
+                canvas.drawText(name, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
+            }
+        }
+        labelPaint.textSize = bodyTextSize
+        labelPaint.color = bodyTextColor
+
         if (zoomProgress < 0.95f) {
-            updateHitTargets(cx, cy, min(w, h))
-            val projected = sceneBodyPositions?.invoke().orEmpty()
-            val occupiedLabels = ArrayList<RectF>()
-            for ((index, body) in bodies.withIndex()) {
-                val point = projected.getOrNull(index)
-                if (point != null && point.first.isFinite() && point.second.isFinite()) {
-                    bodyCenters[index][0] = point.first
-                    bodyCenters[index][1] = point.second
-                }
-                labelPaint.alpha = 225
-                val textWidth = labelPaint.measureText(body.label)
-                val anchorX = bodyCenters[index][0]
-                val anchorY = bodyCenters[index][1]
-                val gap = maxOf(dp(10f), bodyRadii[index] * 0.8f)
-                val candidates = listOf(
-                    RectF(anchorX - textWidth / 2f, anchorY - gap - dp(14f), anchorX + textWidth / 2f, anchorY - gap),
-                    RectF(anchorX - textWidth / 2f, anchorY + gap, anchorX + textWidth / 2f, anchorY + gap + dp(14f)),
-                    RectF(anchorX - bodyRadii[index] - textWidth - dp(5f), anchorY - dp(7f), anchorX - bodyRadii[index] - dp(5f), anchorY + dp(7f)),
-                    RectF(anchorX + bodyRadii[index] + dp(5f), anchorY - dp(7f), anchorX + bodyRadii[index] + textWidth + dp(5f), anchorY + dp(7f))
-                )
-                val labelRect = candidates.firstOrNull { candidate ->
-                    candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
-                        candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
-                        occupiedLabels.none { RectF.intersects(it, candidate) }
-                }
-                if (labelRect != null) {
-                    occupiedLabels.add(labelRect)
-                    canvas.drawText(body.label, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
-                }
-            }
-            val bodyTextSize = labelPaint.textSize
-            val bodyTextColor = labelPaint.color
-            labelPaint.textSize = dp(8f)
-            labelPaint.color = Color.argb(190, 175, 205, 235)
-            sceneStarPositions?.invoke().orEmpty().forEach { (name, point) ->
-                val sx = point.first
-                val sy = point.second
-                if (!sx.isFinite() || !sy.isFinite()) return@forEach
-                val textWidth = labelPaint.measureText(name)
-                val candidates = listOf(
-                    RectF(sx - textWidth / 2f, sy - dp(17f), sx + textWidth / 2f, sy - dp(3f)),
-                    RectF(sx - textWidth / 2f, sy + dp(4f), sx + textWidth / 2f, sy + dp(18f)),
-                    RectF(sx + dp(5f), sy - dp(7f), sx + textWidth + dp(5f), sy + dp(7f))
-                )
-                val labelRect = candidates.firstOrNull { candidate ->
-                    candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
-                        candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
-                        occupiedLabels.none { RectF.intersects(it, candidate) }
-                }
-                if (labelRect != null) {
-                    occupiedLabels.add(labelRect)
-                    canvas.drawText(name, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
-                }
-            }
-            labelPaint.textSize = bodyTextSize
-            labelPaint.color = bodyTextColor
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
                 textSize = dp(9f)
@@ -284,10 +293,6 @@ class SolarSystemView @JvmOverloads constructor(
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             canvas.drawText("DRAG TO ROTATE  ·  PINCH TO ZOOM", cx, h - dp(18f), hintPaint)
-        }
-
-        if (zoomProgress > 0.05f) {
-            drawZoomed(canvas, w, h, zoomProgress)
         }
     }
 
