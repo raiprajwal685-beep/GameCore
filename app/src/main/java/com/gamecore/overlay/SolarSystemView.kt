@@ -37,12 +37,16 @@ class SolarSystemView @JvmOverloads constructor(
     var onPlanetTapped: ((SolarBody) -> Unit)? = null
     var onBackFromZoom: (() -> Unit)? = null
     var onToolTapped: ((SolarTool) -> Unit)? = null
-    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float, SolarBody?, SolarBody?, Float) -> Unit)? = null
+    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float, SolarBody?, SolarBody?, Float, Float) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
     var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
     var sceneStarPositions: (() -> List<Pair<String, Pair<Float, Float>>>)? = null
 
     private var zoomedBody: SolarBody? = null
+    private var pendingVisitBody: SolarBody? = null
+    private val visitYesHitRect = RectF()
+    private val visitNoHitRect = RectF()
+    private var focusedBodyRotation = 0f
     private var zoomProgress = 0f
     private var rotationPaused = false
     private var rotationSpeed = 1f
@@ -233,68 +237,8 @@ class SolarSystemView @JvmOverloads constructor(
             }
         }
 
-        // Draw the information panel first; projected labels are layered above it and remain
-        // attached to their 3D objects during close-up views and planet-to-planet travel.
-        if (zoomProgress > 0.05f) drawZoomed(canvas, w, h, zoomProgress)
-
-        val occupiedLabels = ArrayList<RectF>()
-        val panelRect = if (zoomProgress > 0.05f) {
-            val panelW = min(w * 0.72f, dp(320f))
-            val panelH = h * 0.90f
-            val panelL = dp(10f)
-            val panelT = (h - panelH) / 2f
-            RectF(panelL, panelT, panelL + panelW, panelT + panelH)
-        } else null
-        for ((index, body) in bodies.withIndex()) {
-            labelPaint.alpha = 225
-            val textWidth = labelPaint.measureText(body.label)
-            val anchorX = bodyCenters[index][0]
-            val anchorY = bodyCenters[index][1]
-            if (!anchorX.isFinite() || !anchorY.isFinite()) continue
-            val gap = maxOf(dp(10f), bodyRadii[index] * 0.8f)
-            val candidates = listOf(
-                RectF(anchorX - textWidth / 2f, anchorY - gap - dp(14f), anchorX + textWidth / 2f, anchorY - gap),
-                RectF(anchorX - textWidth / 2f, anchorY + gap, anchorX + textWidth / 2f, anchorY + gap + dp(14f)),
-                RectF(anchorX - bodyRadii[index] - textWidth - dp(5f), anchorY - dp(7f), anchorX - bodyRadii[index] - dp(5f), anchorY + dp(7f)),
-                RectF(anchorX + bodyRadii[index] + dp(5f), anchorY - dp(7f), anchorX + bodyRadii[index] + textWidth + dp(5f), anchorY + dp(7f))
-            )
-            val labelRect = candidates.firstOrNull { candidate ->
-                candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
-                    candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
-                    (panelRect == null || !RectF.intersects(panelRect, candidate)) &&
-                    occupiedLabels.none { RectF.intersects(it, candidate) }
-            }
-            if (labelRect != null) {
-                occupiedLabels.add(labelRect)
-                canvas.drawText(body.label, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
-            }
-        }
-        val bodyTextSize = labelPaint.textSize
-        val bodyTextColor = labelPaint.color
-        labelPaint.textSize = dp(8f)
-        labelPaint.color = Color.argb(190, 175, 205, 235)
-        sceneStarPositions?.invoke().orEmpty().forEach { (name, point) ->
-            val sx = point.first
-            val sy = point.second
-            if (!sx.isFinite() || !sy.isFinite()) return@forEach
-            val textWidth = labelPaint.measureText(name)
-            val candidates = listOf(
-                RectF(sx - textWidth / 2f, sy - dp(17f), sx + textWidth / 2f, sy - dp(3f)),
-                RectF(sx - textWidth / 2f, sy + dp(4f), sx + textWidth / 2f, sy + dp(18f)),
-                RectF(sx + dp(5f), sy - dp(7f), sx + textWidth + dp(5f), sy + dp(7f))
-            )
-            val labelRect = candidates.firstOrNull { candidate ->
-                candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
-                    candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
-                    occupiedLabels.none { RectF.intersects(it, candidate) }
-            }
-            if (labelRect != null) {
-                occupiedLabels.add(labelRect)
-                canvas.drawText(name, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
-            }
-        }
-        labelPaint.textSize = bodyTextSize
-        labelPaint.color = bodyTextColor
+        // Floating body and star labels are disabled to keep the scene clean and stable.
+        if (pendingVisitBody != null) drawVisitPrompt(canvas, w, h, pendingVisitBody!!)
 
         if (zoomProgress < 0.95f) {
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -442,6 +386,29 @@ class SolarSystemView @JvmOverloads constructor(
             }
             canvas.drawOval(x - radius * 1.7f, y - radius * 0.35f, x + radius * 1.7f, y + radius * 0.35f, ringPaint)
         }
+    }
+
+    private fun drawVisitPrompt(canvas: Canvas, w: Float, h: Float, body: SolarBody) {
+        val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(185, 0, 0, 0) }
+        canvas.drawRect(0f, 0f, w, h, scrim)
+        val panelW = min(w * 0.82f, dp(300f))
+        val panelH = dp(148f)
+        val left = (w - panelW) / 2f
+        val top = (h - panelH) / 2f
+        val panel = RectF(left, top, left + panelW, top + panelH)
+        canvas.drawRoundRect(panel, dp(14f), dp(14f), panelBgPaint)
+        canvas.drawRoundRect(panel, dp(14f), dp(14f), panelStrokePaint)
+        canvas.drawText("VISIT " + body.label.uppercase() + "?", left + dp(16f), top + dp(34f), titlePaint)
+        canvas.drawText("Travel to this planet and open its tools?", left + dp(16f), top + dp(57f), subtitlePaint)
+        visitNoHitRect.set(left + dp(14f), top + dp(91f), left + panelW / 2f - dp(5f), top + dp(132f))
+        visitYesHitRect.set(left + panelW / 2f + dp(5f), top + dp(91f), left + panelW - dp(14f), top + dp(132f))
+        val button = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(255, 25, 36, 55) }
+        val confirm = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(255, 110, 55, 65) }
+        canvas.drawRoundRect(visitNoHitRect, dp(8f), dp(8f), button)
+        canvas.drawRoundRect(visitYesHitRect, dp(8f), dp(8f), confirm)
+        val text = Paint(toolLabelPaint).apply { textAlign = Paint.Align.CENTER; textSize = dp(11f); typeface = Typeface.DEFAULT_BOLD }
+        canvas.drawText("CANCEL", visitNoHitRect.centerX(), visitNoHitRect.centerY() + dp(4f), text)
+        canvas.drawText("VISIT", visitYesHitRect.centerX(), visitYesHitRect.centerY() + dp(4f), text)
     }
 
     private fun drawZoomed(canvas: Canvas, w: Float, h: Float, t: Float) {
@@ -649,6 +616,29 @@ class SolarSystemView @JvmOverloads constructor(
         val x = event.x
         val y = event.y
 
+        if (pendingVisitBody != null) {
+            if (visitYesHitRect.contains(x, y)) {
+                val destination = pendingVisitBody!!
+                pendingVisitBody = null
+                playTap()
+                if (zoomedBody == null) {
+                    zoomedBody = destination
+                    planetToolPage = 0
+                    selectedMoon = null
+                    showingMoons = false
+                    showingRotationSettings = false
+                    animateZoom(true)
+                    notifyScene()
+                    onPlanetTapped?.invoke(destination)
+                } else startTravelTo(destination)
+            } else if (visitNoHitRect.contains(x, y)) {
+                pendingVisitBody = null
+                playTap()
+            }
+            invalidate()
+            return true
+        }
+
         if (zoomedBody != null && zoomProgress > 0.7f) {
             if (backHitRect.contains(x, y)) {
                 playTap()
@@ -747,38 +737,17 @@ class SolarSystemView @JvmOverloads constructor(
             val dy = y - bodyCenters[i][1]
             if (hypot(dx, dy) <= bodyRadii[i] * 1.8f) {
                 playTap()
-                zoomedBody = bodies[i]
-                showingRotationSettings = false
-                planetToolPage = 0
-                showingMoons = false
-                selectedMoon = null
-                animateZoom(true)
-                notifyScene()
-                onPlanetTapped?.invoke(bodies[i])
+                pendingVisitBody = bodies[i]
+                invalidate()
                 return true
             }
         }
         return true
     }
 
-    /** Travel between planets without closing the current tools panel. */
-    private fun travelToBodyAt(x: Float, y: Float): Boolean {
-        val current = zoomedBody ?: return false
-        val projected = sceneBodyPositions?.invoke().orEmpty()
-        var target: SolarBody? = null
-        var best = dp(28f) * dp(28f)
-        for (index in bodies.indices) {
-            val body = bodies[index]
-            if (body == current || body == SolarBody.SUN) continue
-            val point = projected.getOrNull(index) ?: continue
-            if (!point.first.isFinite() || !point.second.isFinite()) continue
-            val dx = x - point.first
-            val dy = y - point.second
-            val distance = dx * dx + dy * dy
-            if (distance < best) { best = distance; target = body }
-        }
-        val destination = target ?: return false
-        if (animatingTravel) return true
+    private fun startTravelTo(destination: SolarBody) {
+        val current = zoomedBody ?: return
+        if (animatingTravel || current == destination) return
         animatingTravel = true
         travelFromBody = current
         travelToBody = destination
@@ -798,7 +767,6 @@ class SolarSystemView @JvmOverloads constructor(
                     moonToolPage = 0
                     onPlanetTapped?.invoke(destination)
                 }
-                // Keep close-up scale constant: the camera flies directly between bodies.
                 zoomProgress = 1f
                 notifyScene()
                 invalidate()
@@ -816,11 +784,31 @@ class SolarSystemView @JvmOverloads constructor(
             })
             start()
         }
+    }
+
+    private fun travelToBodyAt(x: Float, y: Float): Boolean {
+        val current = zoomedBody ?: return false
+        val projected = sceneBodyPositions?.invoke().orEmpty()
+        var target: SolarBody? = null
+        var best = dp(28f) * dp(28f)
+        for (index in bodies.indices) {
+            val body = bodies[index]
+            if (body == current || body == SolarBody.SUN) continue
+            val point = projected.getOrNull(index) ?: continue
+            if (!point.first.isFinite() || !point.second.isFinite()) continue
+            val dx = x - point.first
+            val dy = y - point.second
+            val distance = dx * dx + dy * dy
+            if (distance < best) { best = distance; target = body }
+        }
+        val destination = target ?: return false
+        pendingVisitBody = destination
+        invalidate()
         return true
     }
 
     private fun notifyScene() {
-        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon, rotationPaused, rotationSpeed, travelFromBody, travelToBody, travelProgress)
+        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon, rotationPaused, rotationSpeed, travelFromBody, travelToBody, travelProgress, focusedBodyRotation)
     }
 
     private fun animateZoom(zoomIn: Boolean) {
