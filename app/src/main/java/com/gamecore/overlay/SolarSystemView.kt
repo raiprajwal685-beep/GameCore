@@ -37,7 +37,7 @@ class SolarSystemView @JvmOverloads constructor(
     var onPlanetTapped: ((SolarBody) -> Unit)? = null
     var onBackFromZoom: (() -> Unit)? = null
     var onToolTapped: ((SolarTool) -> Unit)? = null
-    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float) -> Unit)? = null
+    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float, SolarBody?, SolarBody?, Float) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
     var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
     var sceneStarPositions: (() -> List<Pair<String, Pair<Float, Float>>>)? = null
@@ -52,6 +52,9 @@ class SolarSystemView @JvmOverloads constructor(
     private val rotationFasterHitRect = RectF()
     private var animatingZoom = false
     private var animatingTravel = false
+    private var travelFromBody: SolarBody? = null
+    private var travelToBody: SolarBody? = null
+    private var travelProgress = 0f
 
     private val bodies = SolarBody.entries.toTypedArray()
     private val angles = FloatArray(bodies.size) { it * 0.9f }
@@ -760,11 +763,15 @@ class SolarSystemView @JvmOverloads constructor(
         val destination = target ?: return false
         if (animatingTravel) return true
         animatingTravel = true
+        travelFromBody = current
+        travelToBody = destination
+        travelProgress = 0f
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1050L
+            duration = 1250L
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { animator ->
                 val progress = animator.animatedValue as Float
+                travelProgress = progress
                 if (progress >= 0.5f && zoomedBody != destination) {
                     zoomedBody = destination
                     selectedMoon = null
@@ -774,14 +781,17 @@ class SolarSystemView @JvmOverloads constructor(
                     moonToolPage = 0
                     onPlanetTapped?.invoke(destination)
                 }
-                zoomProgress = if (progress < 0.5f) 1f - (progress / 0.5f) * 0.88f
-                    else 0.12f + ((progress - 0.5f) / 0.5f) * 0.88f
+                // Keep close-up scale constant: the camera flies directly between bodies.
+                zoomProgress = 1f
                 notifyScene()
                 invalidate()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     zoomProgress = 1f
+                    travelFromBody = null
+                    travelToBody = null
+                    travelProgress = 0f
                     animatingTravel = false
                     notifyScene()
                     invalidate()
@@ -793,7 +803,7 @@ class SolarSystemView @JvmOverloads constructor(
     }
 
     private fun notifyScene() {
-        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon, rotationPaused, rotationSpeed)
+        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon, rotationPaused, rotationSpeed, travelFromBody, travelToBody, travelProgress)
     }
 
     private fun animateZoom(zoomIn: Boolean) {
