@@ -423,7 +423,7 @@ class SolarSystemGlView @JvmOverloads constructor(
             return floatArrayOf(
                 (kotlin.math.cos(ra) * cosDec * radius).toFloat(),
                 (kotlin.math.sin(dec) * radius).toFloat(),
-                (kotlin.math.sin(ra) * cosDec * radius).toFloat()
+                (-kotlin.math.sin(ra) * cosDec * radius).toFloat()
             )
         }
 
