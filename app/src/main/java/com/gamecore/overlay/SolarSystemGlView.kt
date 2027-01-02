@@ -41,6 +41,8 @@ class SolarSystemGlView @JvmOverloads constructor(
 
     fun projectedBodyPositions(): List<Pair<Float, Float>> = sceneRenderer.projectedBodyPositions()
 
+    fun projectedStarLabels(): List<Pair<String, Pair<Float, Float>>> = sceneRenderer.projectedStarLabels()
+
     private class SceneRenderer(private val appContext: Context) : Renderer {
         @Volatile private var yaw = 0f
         @Volatile private var pitch = 0.82f
@@ -52,6 +54,16 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var rotationSpeed = 1f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
+        @Volatile private var starTargets: List<Pair<String, Pair<Float, Float>>> = emptyList()
+        private val namedStars = listOf(
+            Triple("Betelgeuse", 88.79f, 7.41f),
+            Triple("Bellatrix", 81.28f, 6.35f),
+            Triple("Mintaka", 83.00f, -0.30f),
+            Triple("Alnilam", 84.05f, -1.20f),
+            Triple("Alnitak", 85.19f, -1.94f),
+            Triple("Saiph", 86.94f, -9.67f),
+            Triple("Rigel", 78.63f, -8.20f)
+        )
         private var viewportWidth = 1
         private var viewportHeight = 1
 
@@ -95,6 +107,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         }
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
+
+        fun projectedStarLabels(): List<Pair<String, Pair<Float, Float>>> = starTargets
 
         fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? {
             var nearest: SolarSceneMoonHit? = null
@@ -226,6 +240,8 @@ class SolarSystemGlView @JvmOverloads constructor(
 
             val maxOrbit = 1.55f
             drawStarField()
+            drawConstellationLines(yawRad)
+            starTargets = namedStars.map { star -> star.first to projectPoint(starWorldPosition(star.second, star.third)) }
             // Decorative, non-interactive debris: main asteroid belt and Kuiper belt.
             drawAsteroidBelt(0.84f, 1.00f, 420, yawRad, 0.95f)
             drawAsteroidBelt(1.78f, 2.18f, 560, yawRad, 0.72f)
@@ -389,8 +405,62 @@ class SolarSystemGlView @JvmOverloads constructor(
                 vertices[i * 3 + 2] = (kotlin.math.sin(angle) * ring * distance).toFloat()
             }
             drawPointCloud(vertices, android.graphics.Color.rgb(205, 220, 255), 2.0f, 1f)
-            val bright = floatArrayOf(-5.2f, 3.1f, -4.4f, 4.8f, 2.7f, 5.0f, 3.6f, -4.2f, -5.1f)
-            drawPointCloud(bright, android.graphics.Color.rgb(180, 225, 255), 3.6f, 1f)
+            val bright = FloatArray(namedStars.size * 3)
+            namedStars.forEachIndexed { index, star ->
+                val pos = starWorldPosition(star.second, star.third)
+                bright[index * 3] = pos[0]
+                bright[index * 3 + 1] = pos[1]
+                bright[index * 3 + 2] = pos[2]
+            }
+            drawPointCloud(bright, android.graphics.Color.rgb(205, 230, 255), 3.6f, 1f)
+        }
+
+        private fun starWorldPosition(raDegrees: Float, decDegrees: Float): FloatArray {
+            val ra = Math.toRadians(raDegrees.toDouble())
+            val dec = Math.toRadians(decDegrees.toDouble())
+            val radius = 7.55f
+            val cosDec = kotlin.math.cos(dec).toFloat()
+            return floatArrayOf(
+                (kotlin.math.cos(ra) * cosDec * radius).toFloat(),
+                (kotlin.math.sin(dec) * radius).toFloat(),
+                (kotlin.math.sin(ra) * cosDec * radius).toFloat()
+            )
+        }
+
+        private fun drawConstellationLines(yawRad: Float) {
+            // Orion's familiar outline and three-star belt; decorative lines stay separate from orbits.
+            val links = arrayOf(0 to 1, 1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 2, 2 to 4)
+            val vertices = FloatArray(links.size * 6)
+            links.forEachIndexed { index, link ->
+                val a = starWorldPosition(namedStars[link.first].second, namedStars[link.first].third)
+                val b = starWorldPosition(namedStars[link.second].second, namedStars[link.second].third)
+                val offset = index * 6
+                for (axis in 0..2) {
+                    vertices[offset + axis] = a[axis]
+                    vertices[offset + 3 + axis] = b[axis]
+                }
+            }
+            drawLineSegments(vertices, android.graphics.Color.rgb(75, 115, 155), 0.42f)
+        }
+
+        private fun drawLineSegments(vertices: FloatArray, color: Int, alpha: Float) {
+            val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(vertices).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+            GLES20.glDisableVertexAttribArray(uvHandle)
+            GLES20.glUniform1f(useTextureHandle, 0f)
+            GLES20.glUniform1f(emissiveHandle, 1f)
+            GLES20.glUniform1f(pointSizeHandle, 1f)
+            GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, alpha)
+            Matrix.setIdentityM(model, 0)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glLineWidth(1f)
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertices.size / 3)
+            sphere.position(0); sphereUv.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glEnableVertexAttribArray(uvHandle)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
         /** Decorative debris only: these points are deliberately excluded from hit testing. */
