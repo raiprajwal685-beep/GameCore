@@ -574,8 +574,12 @@ class SolarSystemView @JvmOverloads constructor(
                 val dy = event.y - lastTouchY
                 if (!scaleDetector.isInProgress && !scalingCamera && (cameraDragging || hypot(dx, dy) > dp(4f))) {
                     cameraDragging = true
-                    cameraYaw = (cameraYaw + dx * 0.42f + 360f) % 360f
-                    cameraPitch = (cameraPitch - dy * 0.42f + 360f) % 360f
+                    if (zoomedBody != null && zoomProgress > 0.7f) {
+                        focusedBodyRotation = (focusedBodyRotation + dx * 0.85f + 360f) % 360f
+                    } else {
+                        cameraYaw = (cameraYaw + dx * 0.42f + 360f) % 360f
+                        cameraPitch = (cameraPitch - dy * 0.42f + 360f) % 360f
+                    }
                     notifyScene()
                     invalidate()
                 }
