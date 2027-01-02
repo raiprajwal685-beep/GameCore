@@ -93,17 +93,20 @@ val downloadSolarTextures by tasks.registering {
         solarTextureSources.forEach { (webpName, sourceUrl) ->
             val sourceExtension = sourceUrl.substringBefore("?").substringAfterLast(".", "img").lowercase()
             val sourceFile = File(sourceDir, webpName.removeSuffix(".webp") + "." + sourceExtension)
-            if (!sourceFile.exists() || sourceFile.length() == 0L) {
-                val connection = URL(sourceUrl).openConnection().apply {
-                    connectTimeout = 20_000
-                    readTimeout = 90_000
-                    setRequestProperty("User-Agent", "GameCore-Android")
-                }
-                connection.getInputStream().use { input ->
-                    sourceFile.outputStream().use { output -> input.copyTo(output) }
-                }
+            // Never trust a previous source download: failed HTTP responses or interrupted
+            // transfers can leave a non-empty but invalid image in the build directory.
+            sourceFile.delete()
+            val connection = URL(sourceUrl).openConnection().apply {
+                connectTimeout = 20_000
+                readTimeout = 90_000
+                setRequestProperty("User-Agent", "GameCore-Android")
             }
-            check(sourceFile.length() > 0L) { "Solar texture download failed: $webpName" }
+            connection.getInputStream().use { input ->
+                sourceFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(sourceFile.exists() && sourceFile.length() > 0L) {
+                "Solar texture download failed: $webpName from $sourceUrl"
+            }
             val destination = File(rawDir, webpName)
             val process = ProcessBuilder(
                 "cwebp", "-quiet", "-q", "95", "-m", "6", "-metadata", "none",
