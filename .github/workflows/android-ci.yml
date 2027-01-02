@@ -1,11 +1,14 @@
-name: Android CI
+name: Android CI # compile validation after solar enum fix
 on:
   push:
-    branches: [main, feature/functional-core, integration]
+    branches: [main, feature/functional-core, integration, feature/solar-system-accuracy-controls]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,6 +19,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v4
+      - name: Install WebP texture encoder
+        run: sudo apt-get update && sudo apt-get install -y webp
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -52,5 +57,5 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: GameCore-debug-v1.0.39
+          name: GameCore-debug-v1.0.41
           path: app/build/outputs/apk/debug/app-debug.apk

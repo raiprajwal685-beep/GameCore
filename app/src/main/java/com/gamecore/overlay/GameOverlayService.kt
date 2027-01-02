@@ -1108,38 +1108,6 @@ class GameOverlayService : Service() {
         lp.alpha = if (locked) HUD_LOCKED_ALPHA else 1f
     }
 
-    /**
-     * Collects what this phone exposes for FPS and GPU load (read-only) and copies it, so it can be
-     * pasted into a chat and the readers fixed from real data. Needs Shizuku or root, like the readers.
-     */
-    private fun copyReadoutReport() {
-        toast("Reading what this phone exposes...")
-        val game = gamePackage
-        val last = perf
-        perfWorker.execute {
-            val text = runCatching { perfSampler.report(game, last) }
-                .getOrElse { "Report failed: ${it.javaClass.simpleName} ${it.message.orEmpty()}" }
-            val savedAs = saveReportFile(text)
-            handler.post {
-                if (destroyed) return@post
-                val copied = runCatching {
-                    (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("GameCore readout report", text))
-                }.isSuccess
-                val lines = text.lines().size
-                toast(
-                    when {
-                        savedAs != null && copied -> "Report saved in Downloads as $savedAs and copied ($lines lines). Attach the file or paste it in the chat."
-                        savedAs != null -> "Report saved in Downloads as $savedAs ($lines lines). Attach it in the chat."
-                        copied -> "Report copied ($lines lines). Paste it in the chat."
-                        else -> "Could not save or copy the report."
-                    },
-                    long = true
-                )
-            }
-        }
-    }
-
     // Hardware check ---------------------------------------------------------------------------
 
     private var hardwareCard: View? = null
@@ -1241,6 +1209,38 @@ class GameOverlayService : Service() {
             }
         }
         return sb
+    }
+
+    /**
+     * Collects what this phone exposes for FPS and GPU load (read-only) and copies it, so it can be
+     * pasted into a chat and the readers fixed from real data. Needs Shizuku or root, like the readers.
+     */
+    private fun copyReadoutReport() {
+        toast("Reading what this phone exposes...")
+        val game = gamePackage
+        val last = perf
+        perfWorker.execute {
+            val text = runCatching { perfSampler.report(game, last) }
+                .getOrElse { "Report failed: ${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+            val savedAs = saveReportFile(text)
+            handler.post {
+                if (destroyed) return@post
+                val copied = runCatching {
+                    (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("GameCore readout report", text))
+                }.isSuccess
+                val lines = text.lines().size
+                toast(
+                    when {
+                        savedAs != null && copied -> "Report saved in Downloads as $savedAs and copied ($lines lines). Attach the file or paste it in the chat."
+                        savedAs != null -> "Report saved in Downloads as $savedAs ($lines lines). Attach it in the chat."
+                        copied -> "Report copied ($lines lines). Paste it in the chat."
+                        else -> "Could not save or copy the report."
+                    },
+                    long = true
+                )
+            }
+        }
     }
 
     /**
@@ -2062,7 +2062,7 @@ class GameOverlayService : Service() {
         y += 18
         tools.forEachIndexed { index, tool ->
             val tile = toolTile(tool, tileW.toFloat(), tileH.toFloat(), 10f)
-            // The timer and the hardware check open their own windows, which needs this one out of the way.
+            // The timer and hardware check open their own windows, which needs this one out of the way.
             if (tool == Tool.TIMER || tool == Tool.HARDWARE) {
                 tile.setOnClickListener {
                     dismissPicker()
@@ -2499,8 +2499,8 @@ class GameOverlayService : Service() {
     private fun buildSolar() {
         val glScene = SolarSystemGlView(this)
         val solar = SolarSystemView(this)
-        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress, focusMoon ->
-            glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon)
+        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress, bodyRotation ->
+            glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress, bodyRotation)
         }
         solar.sceneBodyPositions = { glScene.projectedBodyPositions() }
         solar.onSceneTap = { x, y ->
@@ -2528,6 +2528,7 @@ class GameOverlayService : Service() {
                 SolarTool.REPORT -> onTool(Tool.REPORT)
                 SolarTool.FLASH -> onTool(Tool.FLASH)
                 SolarTool.ROTATION -> onTool(Tool.ROTATION)
+                SolarTool.SOLAR_ROTATION -> onTool(Tool.ROTATION)
                 SolarTool.MAX_BRIGHT -> onTool(Tool.MAX_BRIGHT)
                 SolarTool.MUTE -> flip(Toggle.MUTE)
                 SolarTool.DND -> flip(Toggle.DND)

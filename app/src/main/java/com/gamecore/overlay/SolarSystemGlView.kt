@@ -33,13 +33,14 @@ class SolarSystemGlView @JvmOverloads constructor(
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
 
-    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null) {
-        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon)
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f, travelFrom: SolarBody? = null, travelTo: SolarBody? = null, travelProgress: Float = 0f, bodyRotation: Float = 0f) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress, bodyRotation)
     }
 
     fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? = sceneRenderer.hitTestMoon(x, y)
 
     fun projectedBodyPositions(): List<Pair<Float, Float>> = sceneRenderer.projectedBodyPositions()
+
 
     private class SceneRenderer(private val appContext: Context) : Renderer {
         @Volatile private var yaw = 0f
@@ -48,8 +49,23 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var focusOrdinal = -1
         @Volatile private var focusProgress = 0f
         @Volatile private var focusMoonName: String? = null
+        @Volatile private var rotationPaused = false
+        @Volatile private var rotationSpeed = 1f
+        @Volatile private var travelFromOrdinal = -1
+        @Volatile private var travelToOrdinal = -1
+        @Volatile private var travelProgress = 0f
+        @Volatile private var focusedBodyRotation = 0f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
+        private val namedStars = listOf(
+            Triple("Betelgeuse", 88.79f, 7.41f),
+            Triple("Bellatrix", 81.28f, 6.35f),
+            Triple("Mintaka", 83.00f, -0.30f),
+            Triple("Alnilam", 84.05f, -1.20f),
+            Triple("Alnitak", 85.19f, -1.94f),
+            Triple("Saiph", 86.94f, -9.67f),
+            Triple("Rigel", 78.63f, -8.20f)
+        )
         private var viewportWidth = 1
         private var viewportHeight = 1
 
@@ -78,19 +94,28 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val vp = FloatArray(16)
         private val mvp = FloatArray(16)
         private val target = FloatArray(3)
+        private val barycenterOffset = FloatArray(3)
+        private val sunWorldPosition = FloatArray(3)
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
-        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?) {
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float, travelFrom: SolarBody?, travelTo: SolarBody?, travelT: Float, bodyRotation: Float) {
             yaw = y
             pitch = p
             zoom = z
             focusOrdinal = body?.ordinal ?: -1
             focusProgress = progress.coerceIn(0f, 1f)
             focusMoonName = moon
+            rotationPaused = paused
+            rotationSpeed = speed.coerceIn(0.25f, 8f)
+            travelFromOrdinal = travelFrom?.ordinal ?: -1
+            travelToOrdinal = travelTo?.ordinal ?: -1
+            travelProgress = travelT.coerceIn(0f, 1f)
+            focusedBodyRotation = bodyRotation
         }
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
+
 
         fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? {
             var nearest: SolarSceneMoonHit? = null
@@ -145,7 +170,7 @@ class SolarSystemGlView @JvmOverloads constructor(
                     float starlight = max(dot(n, normalize(uStarLight0)), 0.0) * 0.035
                                     + max(dot(n, normalize(uStarLight1)), 0.0) * 0.025
                                     + max(dot(n, normalize(uStarLight2)), 0.0) * 0.020;
-                    float shade = mix(0.035 + diffuse * 0.90 + starlight, 1.0, uEmissive);
+                    float shade = mix(0.12 + diffuse * 0.95 + starlight, 1.0, uEmissive);
                     if (uPointSize > 1.0 && distance(gl_PointCoord, vec2(0.5)) > 0.5) discard;
                     gl_FragColor = vec4(base * shade, alpha);
                 }
@@ -184,16 +209,30 @@ class SolarSystemGlView @JvmOverloads constructor(
             val now = System.nanoTime()
             val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
             lastNs = now
-            SolarBody.entries.forEach { body ->
-                if (body != SolarBody.SUN) angles[body.ordinal] += body.orbitSpeed * dt
+            if (!rotationPaused) {
+                SolarBody.entries.forEach { body ->
+                    if (body != SolarBody.SUN) angles[body.ordinal] += body.orbitSpeed * dt * rotationSpeed
+                }
             }
 
             val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
             val pitchRad = Math.toRadians(pitch.toDouble()).toFloat()
+            updateBarycenter(yawRad)
             val selected = SolarBody.entries.getOrNull(focusOrdinal)
             val selectedPos = selected?.let { bodyPosition(it, yawRad) } ?: floatArrayOf(0f, 0f, 0f)
+            val travelFrom = SolarBody.entries.getOrNull(travelFromOrdinal)
+            val travelTo = SolarBody.entries.getOrNull(travelToOrdinal)
+            val travelPos = if (travelFrom != null && travelTo != null) {
+                val fromPos = bodyPosition(travelFrom, yawRad)
+                val toPos = bodyPosition(travelTo, yawRad)
+                floatArrayOf(
+                    fromPos[0] + (toPos[0] - fromPos[0]) * travelProgress,
+                    fromPos[1] + (toPos[1] - fromPos[1]) * travelProgress,
+                    fromPos[2] + (toPos[2] - fromPos[2]) * travelProgress
+                )
+            } else null
             val moonIndex = selected?.moons?.indexOf(focusMoonName) ?: -1
-            val focusPos = if (selected != null && moonIndex >= 0) moonPosition(selected, moonIndex, selectedPos) else selectedPos
+            val focusPos = travelPos ?: if (selected != null && moonIndex >= 0) moonPosition(selected, moonIndex, selectedPos) else selectedPos
             val t = focusProgress
             target[0] = focusPos[0] * t; target[1] = focusPos[1] * t; target[2] = focusPos[2] * t
             val distance = (5.8f + (1.25f - 5.8f) * t) / zoom
@@ -220,19 +259,29 @@ class SolarSystemGlView @JvmOverloads constructor(
 
             val maxOrbit = 1.55f
             drawStarField()
-            // Decorative, non-interactive debris: main asteroid belt and Kuiper belt.
-            drawAsteroidBelt(0.84f, 1.00f, 420, yawRad, 0.95f)
-            drawAsteroidBelt(1.78f, 2.18f, 560, yawRad, 0.72f)
+            drawConstellationLines(yawRad)
+            // Decorative, non-interactive belts use the same overview-to-AU camera scaling as planets.
+            val focusedRadius = kotlin.math.sqrt(focusPos[0] * focusPos[0] + focusPos[2] * focusPos[2])
+            val mainInner = 0.84f + (2.1f * 0.15f - 0.84f) * focusProgress
+            val mainOuter = 1.00f + (3.3f * 0.15f - 1.00f) * focusProgress
+            val kuiperInner = 1.78f + (30f * 0.15f - 1.78f) * focusProgress
+            val kuiperOuter = 2.18f + (50f * 0.15f - 2.18f) * focusProgress
+            val mainAlpha = if (focusProgress < 0.05f) 0.95f else
+                (0.95f * kotlin.math.exp(-kotlin.math.abs(focusedRadius - (mainInner + mainOuter) * 0.5f) * 0.55f)).coerceIn(0.16f, 0.95f)
+            val kuiperAlpha = if (focusProgress < 0.05f) 0.72f else
+                (0.72f * kotlin.math.exp(-kotlin.math.abs(focusedRadius - (kuiperInner + kuiperOuter) * 0.5f) * 0.22f)).coerceIn(0.12f, 0.72f)
+            drawAsteroidBelt(mainInner, mainOuter, 420, yawRad, mainAlpha)
+            drawAsteroidBelt(kuiperInner, kuiperOuter, 560, yawRad, kuiperAlpha)
             // Orbital paths are real 3D ellipses.
             SolarBody.entries.filter { it != SolarBody.SUN }.forEach { body ->
-                drawOrbit(body.orbitRadius * maxOrbit, yawRad)
+                drawOrbit(renderedOrbitRadius(body), body.orbitalEccentricity, yawRad)
             }
             SolarBody.entries.forEach { body ->
                 val pos = bodyPosition(body, yawRad)
                 visibleBodyTargets.add(projectPoint(pos))
                 // Compressed real-diameter scale keeps all bodies visible in the scene.
                 val radius = body.size
-                drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN)
+                drawSphere(pos[0], pos[1], pos[2], radius, body.color, planetTextures[body.ordinal], body == SolarBody.SUN, if (body.ordinal == focusOrdinal && focusProgress > 0.7f) focusedBodyRotation else 0f)
                 if (body == SolarBody.SATURN) drawSaturnRing(pos[0], pos[1], pos[2], radius)
                 body.moons.forEachIndexed { index, moonName ->
                     val moonPos = moonPosition(body, index, pos)
@@ -269,10 +318,38 @@ class SolarSystemGlView @JvmOverloads constructor(
             if (sx.isFinite() && sy.isFinite()) out.add(Triple(sx, sy, hit))
         }
 
-        private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
+        private fun renderedOrbitRadius(body: SolarBody): Float {
+            val overviewRadius = body.orbitRadius * 1.55f
+            val distanceScaledForCloseView = body.semiMajorAxisAu * 0.15f
+            return overviewRadius + (distanceScaledForCloseView - overviewRadius) * focusProgress
+        }
+
+        private fun updateBarycenter(yawRad: Float) {
+            var weightedX = 0.0
+            var weightedY = 0.0
+            var weightedZ = 0.0
+            var totalMass = SolarBody.SUN.massKg
+            SolarBody.entries.forEach { body ->
+                if (body == SolarBody.SUN) return@forEach
+                val position = heliocentricPosition(body, yawRad)
+                val mass = body.massKg
+                weightedX += position[0] * mass
+                weightedY += position[1] * mass
+                weightedZ += position[2] * mass
+                totalMass += mass
+            }
+            barycenterOffset[0] = (-weightedX / totalMass).toFloat()
+            barycenterOffset[1] = (-weightedY / totalMass).toFloat()
+            barycenterOffset[2] = (-weightedZ / totalMass).toFloat()
+            barycenterOffset.copyInto(sunWorldPosition)
+        }
+
+        private fun heliocentricPosition(body: SolarBody, yawRad: Float): FloatArray {
             if (body == SolarBody.SUN) return floatArrayOf(0f, 0f, 0f)
-            val orbit = body.orbitRadius * 1.55f
             val a = angles[body.ordinal]
+            val eccentricity = body.orbitalEccentricity
+            val orbit = renderedOrbitRadius(body) * (1f - eccentricity * eccentricity) /
+                (1f + eccentricity * cos(a))
             val x = cos(a) * orbit
             val z = sin(a) * orbit
             val rx = x * cos(yawRad) - z * sin(yawRad)
@@ -280,15 +357,28 @@ class SolarSystemGlView @JvmOverloads constructor(
             return floatArrayOf(rx, sin(a * 0.7f) * 0.035f, rz)
         }
 
-        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false) {
+        private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
+            val heliocentric = heliocentricPosition(body, yawRad)
+            return floatArrayOf(
+                heliocentric[0] + barycenterOffset[0],
+                heliocentric[1] + barycenterOffset[1],
+                heliocentric[2] + barycenterOffset[2]
+            )
+        }
+
+        private fun drawSphere(x: Float, y: Float, z: Float, radius: Float, color: Int, textureId: Int = 0, emissive: Boolean = false, rotationDegrees: Float = 0f) {
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, x, y, z)
+            if (rotationDegrees != 0f) Matrix.rotateM(model, 0, rotationDegrees, 0f, 1f, 0f)
             Matrix.scaleM(model, 0, radius, radius, radius)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
             // Direction from this body's surface toward the Sun at the origin.
-            val lightLength = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(0.0001f)
-            GLES20.glUniform3f(lightHandle, -x / lightLength, -y / lightLength, -z / lightLength)
+            val lightX = sunWorldPosition[0] - x
+            val lightY = sunWorldPosition[1] - y
+            val lightZ = sunWorldPosition[2] - z
+            val lightLength = kotlin.math.sqrt(lightX * lightX + lightY * lightY + lightZ * lightZ).coerceAtLeast(0.0001f)
+            GLES20.glUniform3f(lightHandle, lightX / lightLength, lightY / lightLength, lightZ / lightLength)
             val starPositions = arrayOf(
                 floatArrayOf(-5.2f, 3.1f, -4.4f),
                 floatArrayOf(4.8f, 2.7f, 5.0f),
@@ -312,7 +402,8 @@ class SolarSystemGlView @JvmOverloads constructor(
             val resources = intArrayOf(
                 R.raw.tex_sun, R.raw.tex_mercury, R.raw.tex_venus, R.raw.tex_earth,
                 R.raw.tex_mars, R.raw.tex_jupiter, R.raw.tex_saturn, R.raw.tex_uranus,
-                R.raw.tex_neptune
+                R.raw.tex_neptune, R.raw.tex_pluto, R.raw.tex_eris, R.raw.tex_haumea,
+                R.raw.tex_makemake
             )
             resources.forEachIndexed { index, resourceId ->
                 planetTextures[index] = loadTexture(resourceId, 2)
@@ -383,8 +474,62 @@ class SolarSystemGlView @JvmOverloads constructor(
                 vertices[i * 3 + 2] = (kotlin.math.sin(angle) * ring * distance).toFloat()
             }
             drawPointCloud(vertices, android.graphics.Color.rgb(205, 220, 255), 2.0f, 1f)
-            val bright = floatArrayOf(-5.2f, 3.1f, -4.4f, 4.8f, 2.7f, 5.0f, 3.6f, -4.2f, -5.1f)
-            drawPointCloud(bright, android.graphics.Color.rgb(180, 225, 255), 3.6f, 1f)
+            val bright = FloatArray(namedStars.size * 3)
+            namedStars.forEachIndexed { index, star ->
+                val pos = starWorldPosition(star.second, star.third)
+                bright[index * 3] = pos[0]
+                bright[index * 3 + 1] = pos[1]
+                bright[index * 3 + 2] = pos[2]
+            }
+            drawPointCloud(bright, android.graphics.Color.rgb(205, 230, 255), 3.6f, 1f)
+        }
+
+        private fun starWorldPosition(raDegrees: Float, decDegrees: Float): FloatArray {
+            val ra = Math.toRadians(raDegrees.toDouble())
+            val dec = Math.toRadians(decDegrees.toDouble())
+            val radius = 7.55f
+            val cosDec = kotlin.math.cos(dec).toFloat()
+            return floatArrayOf(
+                (kotlin.math.cos(ra) * cosDec * radius).toFloat(),
+                (kotlin.math.sin(dec) * radius).toFloat(),
+                (-kotlin.math.sin(ra) * cosDec * radius).toFloat()
+            )
+        }
+
+        private fun drawConstellationLines(yawRad: Float) {
+            // Orion's familiar outline and three-star belt; decorative lines stay separate from orbits.
+            val links = arrayOf(0 to 1, 1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 2, 2 to 4)
+            val vertices = FloatArray(links.size * 6)
+            links.forEachIndexed { index, link ->
+                val a = starWorldPosition(namedStars[link.first].second, namedStars[link.first].third)
+                val b = starWorldPosition(namedStars[link.second].second, namedStars[link.second].third)
+                val offset = index * 6
+                for (axis in 0..2) {
+                    vertices[offset + axis] = a[axis]
+                    vertices[offset + 3 + axis] = b[axis]
+                }
+            }
+            drawLineSegments(vertices, android.graphics.Color.rgb(115, 175, 235), 0.88f)
+        }
+
+        private fun drawLineSegments(vertices: FloatArray, color: Int, alpha: Float) {
+            val buffer = ByteBuffer.allocateDirect(vertices.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(vertices).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, buffer)
+            GLES20.glDisableVertexAttribArray(uvHandle)
+            GLES20.glUniform1f(useTextureHandle, 0f)
+            GLES20.glUniform1f(emissiveHandle, 1f)
+            GLES20.glUniform1f(pointSizeHandle, 1f)
+            GLES20.glUniform4f(colorHandle, android.graphics.Color.red(color) / 255f, android.graphics.Color.green(color) / 255f, android.graphics.Color.blue(color) / 255f, alpha)
+            Matrix.setIdentityM(model, 0)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0)
+            GLES20.glLineWidth(1.7f)
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertices.size / 3)
+            sphere.position(0); sphereUv.position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 12, sphere)
+            GLES20.glEnableVertexAttribArray(uvHandle)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
         /** Decorative debris only: these points are deliberately excluded from hit testing. */
@@ -423,15 +568,17 @@ class SolarSystemGlView @JvmOverloads constructor(
             GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
-        private fun drawOrbit(radius: Float, yawRad: Float) {
+        private fun drawOrbit(semiMajorRenderRadius: Float, eccentricity: Float, yawRad: Float) {
             val vertices = FloatArray(96 * 3)
             for (i in 0 until 96) {
                 val a = i * (Math.PI * 2.0 / 96.0).toFloat()
+                val radius = semiMajorRenderRadius * (1f - eccentricity * eccentricity) /
+                    (1f + eccentricity * cos(a))
                 val x = cos(a) * radius
                 val z = sin(a) * radius
-                vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad)
-                vertices[i * 3 + 1] = 0f
-                vertices[i * 3 + 2] = x * sin(yawRad) + z * cos(yawRad)
+                vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad) + barycenterOffset[0]
+                vertices[i * 3 + 1] = barycenterOffset[1]
+                vertices[i * 3 + 2] = x * sin(yawRad) + z * cos(yawRad) + barycenterOffset[2]
             }
             drawLineLoop(vertices, android.graphics.Color.rgb(38, 62, 88), 0.58f)
         }
