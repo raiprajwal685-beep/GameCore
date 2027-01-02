@@ -247,7 +247,7 @@ class SolarSystemGlView @JvmOverloads constructor(
             drawAsteroidBelt(1.78f, 2.18f, 560, yawRad, 0.72f)
             // Orbital paths are real 3D ellipses.
             SolarBody.entries.filter { it != SolarBody.SUN }.forEach { body ->
-                drawOrbit(body.orbitRadius * maxOrbit, yawRad)
+                drawOrbit(body.orbitRadius * maxOrbit, body.orbitalEccentricity, yawRad)
             }
             SolarBody.entries.forEach { body ->
                 val pos = bodyPosition(body, yawRad)
@@ -293,8 +293,10 @@ class SolarSystemGlView @JvmOverloads constructor(
 
         private fun bodyPosition(body: SolarBody, yawRad: Float): FloatArray {
             if (body == SolarBody.SUN) return floatArrayOf(0f, 0f, 0f)
-            val orbit = body.orbitRadius * 1.55f
             val a = angles[body.ordinal]
+            val eccentricity = body.orbitalEccentricity
+            val orbit = body.orbitRadius * 1.55f * (1f - eccentricity * eccentricity) /
+                (1f + eccentricity * cos(a))
             val x = cos(a) * orbit
             val z = sin(a) * orbit
             val rx = x * cos(yawRad) - z * sin(yawRad)
@@ -499,10 +501,12 @@ class SolarSystemGlView @JvmOverloads constructor(
             GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, 8, sphereUv)
         }
 
-        private fun drawOrbit(radius: Float, yawRad: Float) {
+        private fun drawOrbit(semiMajorRenderRadius: Float, eccentricity: Float, yawRad: Float) {
             val vertices = FloatArray(96 * 3)
             for (i in 0 until 96) {
                 val a = i * (Math.PI * 2.0 / 96.0).toFloat()
+                val radius = semiMajorRenderRadius * (1f - eccentricity * eccentricity) /
+                    (1f + eccentricity * cos(a))
                 val x = cos(a) * radius
                 val z = sin(a) * radius
                 vertices[i * 3] = x * cos(yawRad) - z * sin(yawRad)
