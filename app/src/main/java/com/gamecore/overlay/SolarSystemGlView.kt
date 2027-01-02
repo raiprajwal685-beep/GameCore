@@ -262,9 +262,18 @@ class SolarSystemGlView @JvmOverloads constructor(
             drawStarField()
             drawConstellationLines(yawRad)
             starTargets = namedStars.map { star -> star.first to projectPoint(starWorldPosition(star.second, star.third)) }
-            // Decorative, non-interactive debris: main asteroid belt and Kuiper belt.
-            drawAsteroidBelt(0.84f, 1.00f, 420, yawRad, 0.95f)
-            drawAsteroidBelt(1.78f, 2.18f, 560, yawRad, 0.72f)
+            // Decorative, non-interactive belts use the same overview-to-AU camera scaling as planets.
+            val focusedRadius = kotlin.math.sqrt(focusPos[0] * focusPos[0] + focusPos[2] * focusPos[2])
+            val mainInner = 0.84f + (2.1f * 0.15f - 0.84f) * focusProgress
+            val mainOuter = 1.00f + (3.3f * 0.15f - 1.00f) * focusProgress
+            val kuiperInner = 1.78f + (30f * 0.15f - 1.78f) * focusProgress
+            val kuiperOuter = 2.18f + (50f * 0.15f - 2.18f) * focusProgress
+            val mainAlpha = if (focusProgress < 0.05f) 0.95f else
+                (0.95f * kotlin.math.exp(-kotlin.math.abs(focusedRadius - (mainInner + mainOuter) * 0.5f) * 0.55f)).coerceIn(0.16f, 0.95f)
+            val kuiperAlpha = if (focusProgress < 0.05f) 0.72f else
+                (0.72f * kotlin.math.exp(-kotlin.math.abs(focusedRadius - (kuiperInner + kuiperOuter) * 0.5f) * 0.22f)).coerceIn(0.12f, 0.72f)
+            drawAsteroidBelt(mainInner, mainOuter, 420, yawRad, mainAlpha)
+            drawAsteroidBelt(kuiperInner, kuiperOuter, 560, yawRad, kuiperAlpha)
             // Orbital paths are real 3D ellipses.
             SolarBody.entries.filter { it != SolarBody.SUN }.forEach { body ->
                 drawOrbit(renderedOrbitRadius(body), body.orbitalEccentricity, yawRad)
