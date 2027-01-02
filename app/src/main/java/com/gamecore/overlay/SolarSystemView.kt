@@ -40,6 +40,7 @@ class SolarSystemView @JvmOverloads constructor(
     var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
     var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
+    var sceneStarPositions: (() -> List<Pair<String, Pair<Float, Float>>>)? = null
 
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
@@ -244,10 +245,35 @@ class SolarSystemView @JvmOverloads constructor(
                 }
                 if (labelRect != null) {
                     occupiedLabels.add(labelRect)
-                    val baseline = if (labelRect.top < anchorY) labelRect.bottom - dp(2f) else labelRect.bottom - dp(2f)
-                    canvas.drawText(body.label, labelRect.centerX(), baseline, labelPaint)
+                    canvas.drawText(body.label, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
                 }
             }
+            val bodyTextSize = labelPaint.textSize
+            val bodyTextColor = labelPaint.color
+            labelPaint.textSize = dp(8f)
+            labelPaint.color = Color.argb(190, 175, 205, 235)
+            sceneStarPositions?.invoke().orEmpty().forEach { (name, point) ->
+                val sx = point.first
+                val sy = point.second
+                if (!sx.isFinite() || !sy.isFinite()) return@forEach
+                val textWidth = labelPaint.measureText(name)
+                val candidates = listOf(
+                    RectF(sx - textWidth / 2f, sy - dp(17f), sx + textWidth / 2f, sy - dp(3f)),
+                    RectF(sx - textWidth / 2f, sy + dp(4f), sx + textWidth / 2f, sy + dp(18f)),
+                    RectF(sx + dp(5f), sy - dp(7f), sx + textWidth + dp(5f), sy + dp(7f))
+                )
+                val labelRect = candidates.firstOrNull { candidate ->
+                    candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
+                        candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
+                        occupiedLabels.none { RectF.intersects(it, candidate) }
+                }
+                if (labelRect != null) {
+                    occupiedLabels.add(labelRect)
+                    canvas.drawText(name, labelRect.centerX(), labelRect.bottom - dp(2f), labelPaint)
+                }
+            }
+            labelPaint.textSize = bodyTextSize
+            labelPaint.color = bodyTextColor
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
                 textSize = dp(9f)
