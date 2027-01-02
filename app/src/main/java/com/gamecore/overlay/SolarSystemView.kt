@@ -734,6 +734,7 @@ class SolarSystemView @JvmOverloads constructor(
                     zoomedBody = destination
                     selectedMoon = null
                     showingMoons = false
+                    showingRotationSettings = false
                     planetToolPage = 0
                     moonToolPage = 0
                     onPlanetTapped?.invoke(destination)
