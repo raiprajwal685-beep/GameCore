@@ -843,7 +843,7 @@ enum class SolarBody(
     SUN(
         "Sun", 0f, 1392700f, 0f,
         Color.rgb(255, 200, 60),
-        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.SOLAR_ROTATION, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
+        listOf(SolarTool.MODE_CHANGER, SolarTool.SOLAR_ROTATION, SolarTool.LAYOUT_SWITCHER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
         "Mercury", 0.22f, 4879f, 0.83f,
