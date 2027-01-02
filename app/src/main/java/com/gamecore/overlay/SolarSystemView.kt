@@ -461,7 +461,8 @@ class SolarSystemView @JvmOverloads constructor(
         val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) {
             "STAR · 1,392,700 KM"
         } else {
-            "DIAMETER ${String.format("%,d", body.diameterKm.toInt())} KM · ORBIT ${String.format("%.2f", body.semiMajorAxisAu)} AU"
+            val kind = if (body == SolarBody.PLUTO || body == SolarBody.ERIS || body == SolarBody.HAUMEA || body == SolarBody.MAKEMAKE) "DWARF PLANET" else "PLANET"
+            "$kind · ${String.format("%,d", body.diameterKm.toInt())} KM · ${String.format("%.2f", body.semiMajorAxisAu)} AU"
         }
         canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
         val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.9f).toInt(), 255, 190, 90); textSize = dp(8f); typeface = Typeface.DEFAULT_BOLD }
