@@ -444,7 +444,11 @@ class SolarSystemView @JvmOverloads constructor(
         canvas.drawText("\u2039", panelL + dp(10f), titleY, backPaint)
         val title = if (showingRotationSettings) "SOLAR ROTATION" else selectedMoon ?: body.label.uppercase()
         canvas.drawText(title.take(16).uppercase(), panelL + dp(30f), titleY, titlePaint)
-        val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR · 1,392,700 KM" else "PLANET · ${String.format("%,d", body.diameterKm.toInt())} KM"
+        val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) {
+            "STAR · 1,392,700 KM"
+        } else {
+            "DIAMETER ${String.format("%,d", body.diameterKm.toInt())} KM · ORBIT ${String.format("%.2f", body.semiMajorAxisAu)} AU"
+        }
         canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
         val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.9f).toInt(), 255, 190, 90); textSize = dp(8f); typeface = Typeface.DEFAULT_BOLD }
         canvas.drawText("SUN + DISTANT STAR LIGHT", panelL + dp(30f), titleY + dp(28f), lightingPaint)
@@ -899,9 +903,10 @@ enum class SolarBody(
         listOf("Triton", "Proteus", "Nereid")
     );
 
-    // Real mean diameters, semi-major axes, orbital periods and eccentricities are stored above.
-    // This separate render radius is an overview-only presentation scale, not a physical measurement.
-    val size: Float get() = 0.06f * Math.pow((diameterKm / 12742f).toDouble(), 0.25).toFloat()
+    // The Sun/planet radius ratio follows the real mean diameters. A tiny display floor keeps
+    // the inner planets selectable at overview scale without inflating Jupiter.
+    val physicalRenderRadius: Float get() = 0.18f * (diameterKm / 1392700f)
+    val size: Float get() = if (this == SUN) 0.18f else maxOf(0.0045f, physicalRenderRadius)
 }
 
 enum class SolarTool(val label: String) {
