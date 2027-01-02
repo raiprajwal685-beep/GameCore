@@ -342,7 +342,8 @@ class SolarSystemGlView @JvmOverloads constructor(
             val resources = intArrayOf(
                 R.raw.tex_sun, R.raw.tex_mercury, R.raw.tex_venus, R.raw.tex_earth,
                 R.raw.tex_mars, R.raw.tex_jupiter, R.raw.tex_saturn, R.raw.tex_uranus,
-                R.raw.tex_neptune
+                R.raw.tex_neptune, R.raw.tex_pluto, R.raw.tex_eris, R.raw.tex_haumea,
+                R.raw.tex_makemake
             )
             resources.forEachIndexed { index, resourceId ->
                 planetTextures[index] = loadTexture(resourceId, 2)
