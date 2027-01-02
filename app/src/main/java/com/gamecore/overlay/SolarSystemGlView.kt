@@ -41,7 +41,6 @@ class SolarSystemGlView @JvmOverloads constructor(
 
     fun projectedBodyPositions(): List<Pair<Float, Float>> = sceneRenderer.projectedBodyPositions()
 
-    fun projectedStarLabels(): List<Pair<String, Pair<Float, Float>>> = sceneRenderer.projectedStarLabels()
 
     private class SceneRenderer(private val appContext: Context) : Renderer {
         @Volatile private var yaw = 0f
@@ -58,7 +57,6 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var focusedBodyRotation = 0f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
-        @Volatile private var starTargets: List<Pair<String, Pair<Float, Float>>> = emptyList()
         private val namedStars = listOf(
             Triple("Betelgeuse", 88.79f, 7.41f),
             Triple("Bellatrix", 81.28f, 6.35f),
@@ -118,7 +116,6 @@ class SolarSystemGlView @JvmOverloads constructor(
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
 
-        fun projectedStarLabels(): List<Pair<String, Pair<Float, Float>>> = starTargets
 
         fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? {
             var nearest: SolarSceneMoonHit? = null
@@ -263,7 +260,6 @@ class SolarSystemGlView @JvmOverloads constructor(
             val maxOrbit = 1.55f
             drawStarField()
             drawConstellationLines(yawRad)
-            starTargets = namedStars.map { star -> star.first to projectPoint(starWorldPosition(star.second, star.third)) }
             // Decorative, non-interactive belts use the same overview-to-AU camera scaling as planets.
             val focusedRadius = kotlin.math.sqrt(focusPos[0] * focusPos[0] + focusPos[2] * focusPos[2])
             val mainInner = 0.84f + (2.1f * 0.15f - 0.84f) * focusProgress
