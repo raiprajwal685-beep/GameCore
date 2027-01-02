@@ -37,12 +37,18 @@ class SolarSystemView @JvmOverloads constructor(
     var onPlanetTapped: ((SolarBody) -> Unit)? = null
     var onBackFromZoom: (() -> Unit)? = null
     var onToolTapped: ((SolarTool) -> Unit)? = null
-    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?) -> Unit)? = null
+    var onSceneChanged: ((Float, Float, Float, SolarBody?, Float, String?, Boolean, Float) -> Unit)? = null
     var onSceneTap: ((Float, Float) -> Boolean)? = null
     var sceneBodyPositions: (() -> List<Pair<Float, Float>>)? = null
 
     private var zoomedBody: SolarBody? = null
     private var zoomProgress = 0f
+    private var rotationPaused = false
+    private var rotationSpeed = 1f
+    private var showingRotationSettings = false
+    private val rotationPauseHitRect = RectF()
+    private val rotationSlowerHitRect = RectF()
+    private val rotationFasterHitRect = RectF()
     private var animatingZoom = false
     private var animatingTravel = false
 
@@ -59,7 +65,7 @@ class SolarSystemView @JvmOverloads constructor(
             lastFrameMs = now
             for (i in bodies.indices) {
                 if (bodies[i] == SolarBody.SUN) continue
-                angles[i] += bodies[i].orbitSpeed * dt
+                if (!rotationPaused) angles[i] += bodies[i].orbitSpeed * dt * rotationSpeed
             }
             invalidate()
         }
@@ -213,16 +219,34 @@ class SolarSystemView @JvmOverloads constructor(
         if (zoomProgress < 0.95f) {
             updateHitTargets(cx, cy, min(w, h))
             val projected = sceneBodyPositions?.invoke().orEmpty()
+            val occupiedLabels = ArrayList<RectF>()
             for ((index, body) in bodies.withIndex()) {
-                if (body == SolarBody.SUN) continue
                 val point = projected.getOrNull(index)
                 if (point != null && point.first.isFinite() && point.second.isFinite()) {
                     bodyCenters[index][0] = point.first
                     bodyCenters[index][1] = point.second
                 }
                 labelPaint.alpha = 225
-                val labelY = bodyCenters[index][1] - maxOf(dp(10f), bodyRadii[index] * 0.8f)
-                canvas.drawText(body.label, bodyCenters[index][0], labelY, labelPaint)
+                val textWidth = labelPaint.measureText(body.label)
+                val anchorX = bodyCenters[index][0]
+                val anchorY = bodyCenters[index][1]
+                val gap = maxOf(dp(10f), bodyRadii[index] * 0.8f)
+                val candidates = listOf(
+                    RectF(anchorX - textWidth / 2f, anchorY - gap - dp(14f), anchorX + textWidth / 2f, anchorY - gap),
+                    RectF(anchorX - textWidth / 2f, anchorY + gap, anchorX + textWidth / 2f, anchorY + gap + dp(14f)),
+                    RectF(anchorX - bodyRadii[index] - textWidth - dp(5f), anchorY - dp(7f), anchorX - bodyRadii[index] - dp(5f), anchorY + dp(7f)),
+                    RectF(anchorX + bodyRadii[index] + dp(5f), anchorY - dp(7f), anchorX + bodyRadii[index] + textWidth + dp(5f), anchorY + dp(7f))
+                )
+                val labelRect = candidates.firstOrNull { candidate ->
+                    candidate.left >= dp(2f) && candidate.right <= w - dp(2f) &&
+                        candidate.top >= dp(2f) && candidate.bottom <= h - dp(22f) &&
+                        occupiedLabels.none { RectF.intersects(it, candidate) }
+                }
+                if (labelRect != null) {
+                    occupiedLabels.add(labelRect)
+                    val baseline = if (labelRect.top < anchorY) labelRect.bottom - dp(2f) else labelRect.bottom - dp(2f)
+                    canvas.drawText(body.label, labelRect.centerX(), baseline, labelPaint)
+                }
             }
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(155, 190, 210, 240)
@@ -390,8 +414,8 @@ class SolarSystemView @JvmOverloads constructor(
         subtitlePaint.alpha = alpha
         val titleY = panelT + dp(30f)
         canvas.drawText("\u2039", panelL + dp(10f), titleY, backPaint)
-        val title = selectedMoon ?: body.label.uppercase()
-        canvas.drawText(title.take(13).uppercase(), panelL + dp(30f), titleY, titlePaint)
+        val title = if (showingRotationSettings) "SOLAR ROTATION" else selectedMoon ?: body.label.uppercase()
+        canvas.drawText(title.take(16).uppercase(), panelL + dp(30f), titleY, titlePaint)
         val subtitle = if (selectedMoon != null) "NATURAL SATELLITE" else if (body == SolarBody.SUN) "STAR · 1,392,700 KM" else "PLANET · ${String.format("%,d", body.diameterKm.toInt())} KM"
         canvas.drawText(subtitle, panelL + dp(30f), titleY + dp(15f), subtitlePaint)
         val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.9f).toInt(), 255, 190, 90); textSize = dp(8f); typeface = Typeface.DEFAULT_BOLD }
@@ -400,7 +424,31 @@ class SolarSystemView @JvmOverloads constructor(
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 100, 160, 255); textSize = dp(10f); typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
         toolHitRects.clear(); toolHitIds.clear(); moonHitRects.clear(); moonHitIds.clear()
         previousToolPageHitRect.setEmpty(); nextToolPageHitRect.setEmpty()
-        if (selectedMoon != null) {
+        rotationPauseHitRect.setEmpty(); rotationSlowerHitRect.setEmpty(); rotationFasterHitRect.setEmpty()
+        if (showingRotationSettings && body == SolarBody.SUN) {
+            canvas.drawText("PLANETARY ORBITS", panelL + dp(14f), panelT + dp(62f), headerPaint)
+            val buttonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.28f).toInt(), 35, 105, 155) }
+            val buttonText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 225, 240, 255); textSize = dp(11f); typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
+            rotationPauseHitRect.set(panelL + dp(12f), panelT + dp(82f), panelR - dp(12f), panelT + dp(116f))
+            canvas.drawRoundRect(rotationPauseHitRect, dp(6f), dp(6f), buttonPaint)
+            canvas.drawText(if (rotationPaused) "RESUME ROTATION" else "PAUSE ROTATION", rotationPauseHitRect.centerX(), rotationPauseHitRect.centerY() + dp(4f), buttonText)
+            val speedY = panelT + dp(142f)
+            val speedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 170, 205, 245); textSize = dp(10f); typeface = Typeface.DEFAULT_BOLD }
+            canvas.drawText("SIMULATION SPEED", panelL + dp(14f), speedY, speedPaint)
+            val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(alpha, 255, 195, 105); textSize = dp(12f); typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.RIGHT }
+            canvas.drawText(String.format("%.2fx", rotationSpeed), panelR - dp(14f), speedY, valuePaint)
+            val controlY = speedY + dp(18f)
+            rotationSlowerHitRect.set(panelL + dp(12f), controlY, panelL + dp(58f), controlY + dp(34f))
+            rotationFasterHitRect.set(panelR - dp(58f), controlY, panelR - dp(12f), controlY + dp(34f))
+            canvas.drawRoundRect(rotationSlowerHitRect, dp(6f), dp(6f), buttonPaint)
+            canvas.drawRoundRect(rotationFasterHitRect, dp(6f), dp(6f), buttonPaint)
+            canvas.drawText("−", rotationSlowerHitRect.centerX(), rotationSlowerHitRect.centerY() + dp(5f), buttonText)
+            canvas.drawText("+", rotationFasterHitRect.centerX(), rotationFasterHitRect.centerY() + dp(5f), buttonText)
+            val rangePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.7f).toInt(), 145, 170, 205); textSize = dp(8f); textAlign = Paint.Align.CENTER }
+            canvas.drawText("0.25x MIN  ·  8.00x MAX", panelL + panelW / 2f, controlY + dp(48f), rangePaint)
+            val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.72f).toInt(), 165, 185, 215); textSize = dp(8f) }
+            canvas.drawText("All planets keep their relative orbital rates.", panelL + dp(14f), controlY + dp(74f), infoPaint)
+        } else if (selectedMoon != null) {
             canvas.drawText("MOON SUBTOOLS", panelL + dp(14f), panelT + dp(62f), headerPaint)
             val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((alpha * 0.8f).toInt(), 190, 210, 240); textSize = dp(9f) }
             canvas.drawText("Satellite of " + body.label, panelL + dp(14f), panelT + dp(78f), infoPaint)
@@ -551,6 +599,7 @@ class SolarSystemView @JvmOverloads constructor(
                 playTap()
                 when {
                     selectedMoon != null -> { selectedMoon = null; notifyScene() }
+                    showingRotationSettings -> showingRotationSettings = false
                     showingMoons -> showingMoons = false
                     else -> {
                         animateZoom(false)
@@ -558,6 +607,21 @@ class SolarSystemView @JvmOverloads constructor(
                     }
                 }
                 invalidate()
+                return true
+            }
+            if (showingRotationSettings) {
+                if (rotationPauseHitRect.contains(x, y)) {
+                    rotationPaused = !rotationPaused
+                    notifyScene(); invalidate(); return true
+                }
+                if (rotationSlowerHitRect.contains(x, y)) {
+                    rotationSpeed = (rotationSpeed - 0.25f).coerceAtLeast(0.25f)
+                    notifyScene(); invalidate(); return true
+                }
+                if (rotationFasterHitRect.contains(x, y)) {
+                    rotationSpeed = (rotationSpeed + 0.25f).coerceAtMost(8f)
+                    notifyScene(); invalidate(); return true
+                }
                 return true
             }
             if (selectedMoon != null) {
@@ -584,7 +648,14 @@ class SolarSystemView @JvmOverloads constructor(
                 playTap(); showingMoons = true; invalidate(); return true
             }
             for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
-                playTap(); onToolTapped?.invoke(toolHitIds[i]); return true
+                playTap()
+                if (zoomedBody == SolarBody.SUN && toolHitIds[i] == SolarTool.ROTATION) {
+                    showingRotationSettings = true
+                    invalidate()
+                } else {
+                    onToolTapped?.invoke(toolHitIds[i])
+                }
+                return true
             }
             if (previousToolPageHitRect.contains(x, y)) {
                 playTap(); planetToolPage = (planetToolPage - 1).coerceAtLeast(0); invalidate(); return true
@@ -604,6 +675,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= sunHitRadius) {
                 playTap()
                 zoomedBody = SolarBody.SUN
+                showingRotationSettings = false
                 planetToolPage = 0
                 showingMoons = false
                 selectedMoon = null
@@ -621,6 +693,7 @@ class SolarSystemView @JvmOverloads constructor(
             if (hypot(dx, dy) <= bodyRadii[i] * 1.8f) {
                 playTap()
                 zoomedBody = bodies[i]
+                showingRotationSettings = false
                 planetToolPage = 0
                 showingMoons = false
                 selectedMoon = null
@@ -684,7 +757,7 @@ class SolarSystemView @JvmOverloads constructor(
     }
 
     private fun notifyScene() {
-        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon)
+        onSceneChanged?.invoke(cameraYaw, cameraPitch, cameraZoom, zoomedBody, zoomProgress, selectedMoon, rotationPaused, rotationSpeed)
     }
 
     private fun animateZoom(zoomIn: Boolean) {
@@ -743,7 +816,7 @@ enum class SolarBody(
     SUN(
         "Sun", 0f, 1392700f, 0f,
         Color.rgb(255, 200, 60),
-        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
+        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.ROTATION, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
         "Mercury", 0.22f, 4879f, 0.55f,
@@ -811,7 +884,7 @@ enum class SolarTool(val label: String) {
     LOCK_HUD("Lock Readout"),
     REPORT("Readout Report"),
     FLASH("Flashlight"),
-    ROTATION("Rotation Lock"),
+    ROTATION("Solar Rotation"),
     MAX_BRIGHT("Max Brightness"),
     VOLUME("Volume"),
     BRIGHTNESS("Brightness"),
