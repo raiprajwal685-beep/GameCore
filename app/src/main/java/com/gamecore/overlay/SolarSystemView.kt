@@ -675,7 +675,7 @@ class SolarSystemView @JvmOverloads constructor(
             }
             for (i in toolHitRects.indices) if (toolHitRects[i].contains(x, y)) {
                 playTap()
-                if (zoomedBody == SolarBody.SUN && toolHitIds[i] == SolarTool.ROTATION) {
+                if (zoomedBody == SolarBody.SUN && toolHitIds[i] == SolarTool.SOLAR_ROTATION) {
                     showingRotationSettings = true
                     invalidate()
                 } else {
@@ -843,7 +843,7 @@ enum class SolarBody(
     SUN(
         "Sun", 0f, 1392700f, 0f,
         Color.rgb(255, 200, 60),
-        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.ROTATION, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
+        listOf(SolarTool.MODE_CHANGER, SolarTool.LAYOUT_SWITCHER, SolarTool.SOLAR_ROTATION, SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH)
     ),
     MERCURY(
         "Mercury", 0.22f, 4879f, 0.83f,
@@ -911,7 +911,8 @@ enum class SolarTool(val label: String) {
     LOCK_HUD("Lock Readout"),
     REPORT("Readout Report"),
     FLASH("Flashlight"),
-    ROTATION("Solar Rotation"),
+    ROTATION("Rotation Lock"),
+    SOLAR_ROTATION("Solar Rotation"),
     MAX_BRIGHT("Max Brightness"),
     VOLUME("Volume"),
     BRIGHTNESS("Brightness"),
