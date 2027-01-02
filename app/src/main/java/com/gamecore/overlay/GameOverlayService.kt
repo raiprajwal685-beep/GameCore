@@ -2388,8 +2388,8 @@ class GameOverlayService : Service() {
     private fun buildSolar() {
         val glScene = SolarSystemGlView(this)
         val solar = SolarSystemView(this)
-        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed ->
-            glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed)
+        solar.onSceneChanged = { yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress ->
+            glScene.updateCamera(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress)
         }
         solar.sceneBodyPositions = { glScene.projectedBodyPositions() }
         solar.sceneStarPositions = { glScene.projectedStarLabels() }
