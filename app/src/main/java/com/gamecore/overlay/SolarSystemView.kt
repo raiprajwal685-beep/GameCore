@@ -332,8 +332,10 @@ class SolarSystemView @JvmOverloads constructor(
         if (body == SolarBody.SUN) {
             return Triple(cx, cy, maxOrbit * 0.09f)
         }
-        val r = body.orbitRadius * maxOrbit
         val a = angles[index]
+        val eccentricity = body.orbitalEccentricity
+        val r = body.orbitRadius * maxOrbit * (1f - eccentricity * eccentricity) /
+            (1f + eccentricity * cos(a))
         val x = cx + cos(a) * r
         val y = cy + sin(a) * r * 0.72f
         val radius = maxOrbit * body.size
