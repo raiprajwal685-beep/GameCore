@@ -879,25 +879,6 @@ enum class SolarBody(
     val tools: List<SolarTool>,
     val moons: List<String> = emptyList()
 ) {
-    val orbitSpeed: Float
-        get() = if (orbitalPeriodDays <= 0f) 0f else 0.20f * 365.256f / orbitalPeriodDays
-
-    val massKg: Double
-        get() = when (this) {
-            SUN -> 1.9885e30
-            MERCURY -> 3.3011e23
-            VENUS -> 4.8675e24
-            EARTH -> 5.9724e24
-            MARS -> 6.4171e23
-            JUPITER -> 1.8982e27
-            SATURN -> 5.6834e26
-            URANUS -> 8.6810e25
-            NEPTUNE -> 1.0241e26
-            PLUTO -> 1.303e22
-            ERIS -> 1.6466e22
-            HAUMEA -> 4.006e21
-            MAKEMAKE -> 3.1e21
-        }
     SUN(
         "Sun", 0f, 1392700f, 0f, 0f, 0f,
         Color.rgb(255, 200, 60),
@@ -973,6 +954,26 @@ enum class SolarBody(
         listOf(SolarTool.SCREENSHOT, SolarTool.RECORD, SolarTool.TIMER, SolarTool.STOPWATCH),
         listOf("MK2")
     );
+
+    val orbitSpeed: Float
+        get() = if (orbitalPeriodDays <= 0f) 0f else 0.20f * 365.256f / orbitalPeriodDays
+
+    val massKg: Double
+        get() = when (this) {
+            SUN -> 1.9885e30
+            MERCURY -> 3.3011e23
+            VENUS -> 4.8675e24
+            EARTH -> 5.9724e24
+            MARS -> 6.4171e23
+            JUPITER -> 1.8982e27
+            SATURN -> 5.6834e26
+            URANUS -> 8.6810e25
+            NEPTUNE -> 1.0241e26
+            PLUTO -> 1.303e22
+            ERIS -> 1.6466e22
+            HAUMEA -> 4.006e21
+            MAKEMAKE -> 3.1e21
+        }
 
     // The Sun/planet radius ratio follows the real mean diameters. A tiny display floor keeps
     // the inner planets selectable at overview scale without inflating Jupiter.
