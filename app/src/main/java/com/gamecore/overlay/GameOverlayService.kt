@@ -2418,6 +2418,7 @@ class GameOverlayService : Service() {
                 SolarTool.REPORT -> onTool(Tool.REPORT)
                 SolarTool.FLASH -> onTool(Tool.FLASH)
                 SolarTool.ROTATION -> onTool(Tool.ROTATION)
+                SolarTool.SOLAR_ROTATION -> onTool(Tool.ROTATION)
                 SolarTool.MAX_BRIGHT -> onTool(Tool.MAX_BRIGHT)
                 SolarTool.MUTE -> flip(Toggle.MUTE)
                 SolarTool.DND -> flip(Toggle.DND)
