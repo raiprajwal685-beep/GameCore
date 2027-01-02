@@ -33,8 +33,8 @@ class SolarSystemGlView @JvmOverloads constructor(
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
 
-    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f) {
-        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed)
+    fun updateCamera(yaw: Float, pitch: Float, zoom: Float, focus: SolarBody?, progress: Float, focusMoon: String? = null, rotationPaused: Boolean = false, rotationSpeed: Float = 1f, travelFrom: SolarBody? = null, travelTo: SolarBody? = null, travelProgress: Float = 0f) {
+        sceneRenderer.update(yaw, pitch, zoom, focus, progress, focusMoon, rotationPaused, rotationSpeed, travelFrom, travelTo, travelProgress)
     }
 
     fun hitTestMoon(x: Float, y: Float): SolarSceneMoonHit? = sceneRenderer.hitTestMoon(x, y)
@@ -52,6 +52,9 @@ class SolarSystemGlView @JvmOverloads constructor(
         @Volatile private var focusMoonName: String? = null
         @Volatile private var rotationPaused = false
         @Volatile private var rotationSpeed = 1f
+        @Volatile private var travelFromOrdinal = -1
+        @Volatile private var travelToOrdinal = -1
+        @Volatile private var travelProgress = 0f
         @Volatile private var moonTargets: List<Triple<Float, Float, SolarSceneMoonHit>> = emptyList()
         @Volatile private var bodyTargets: List<Pair<Float, Float>> = emptyList()
         @Volatile private var starTargets: List<Pair<String, Pair<Float, Float>>> = emptyList()
@@ -97,7 +100,7 @@ class SolarSystemGlView @JvmOverloads constructor(
         private val angles = FloatArray(SolarBody.entries.size) { it * 0.9f }
         private var lastNs = 0L
 
-        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float) {
+        fun update(y: Float, p: Float, z: Float, body: SolarBody?, progress: Float, moon: String?, paused: Boolean, speed: Float, travelFrom: SolarBody?, travelTo: SolarBody?, travelT: Float) {
             yaw = y
             pitch = p
             zoom = z
@@ -106,6 +109,9 @@ class SolarSystemGlView @JvmOverloads constructor(
             focusMoonName = moon
             rotationPaused = paused
             rotationSpeed = speed.coerceIn(0.25f, 8f)
+            travelFromOrdinal = travelFrom?.ordinal ?: -1
+            travelToOrdinal = travelTo?.ordinal ?: -1
+            travelProgress = travelT.coerceIn(0f, 1f)
         }
 
         fun projectedBodyPositions(): List<Pair<Float, Float>> = bodyTargets
@@ -215,8 +221,19 @@ class SolarSystemGlView @JvmOverloads constructor(
             updateBarycenter(yawRad)
             val selected = SolarBody.entries.getOrNull(focusOrdinal)
             val selectedPos = selected?.let { bodyPosition(it, yawRad) } ?: floatArrayOf(0f, 0f, 0f)
+            val travelFrom = SolarBody.entries.getOrNull(travelFromOrdinal)
+            val travelTo = SolarBody.entries.getOrNull(travelToOrdinal)
+            val travelPos = if (travelFrom != null && travelTo != null) {
+                val fromPos = bodyPosition(travelFrom, yawRad)
+                val toPos = bodyPosition(travelTo, yawRad)
+                floatArrayOf(
+                    fromPos[0] + (toPos[0] - fromPos[0]) * travelProgress,
+                    fromPos[1] + (toPos[1] - fromPos[1]) * travelProgress,
+                    fromPos[2] + (toPos[2] - fromPos[2]) * travelProgress
+                )
+            } else null
             val moonIndex = selected?.moons?.indexOf(focusMoonName) ?: -1
-            val focusPos = if (selected != null && moonIndex >= 0) moonPosition(selected, moonIndex, selectedPos) else selectedPos
+            val focusPos = travelPos ?: if (selected != null && moonIndex >= 0) moonPosition(selected, moonIndex, selectedPos) else selectedPos
             val t = focusProgress
             target[0] = focusPos[0] * t; target[1] = focusPos[1] * t; target[2] = focusPos[2] * t
             val distance = (5.8f + (1.25f - 5.8f) * t) / zoom
